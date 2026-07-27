@@ -24,6 +24,7 @@ function spawnFc(slot: number, sock: string, id: string, logPath: string): Child
   const { cmd, args } = inNetns(slot, [FC_BIN, "--api-sock", sock, "--id", id]);
   const log = fs.openSync(logPath, "a");
   const child = spawn(cmd, args, { stdio: ["ignore", log, log] });
+  fs.closeSync(log); // child keeps its own dup; don't leak the parent's fd
   return child;
 }
 

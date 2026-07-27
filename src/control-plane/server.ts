@@ -4,6 +4,7 @@
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { jsonFetch } from "../shared/http.ts";
+import { str, num, bool, HttpError, statusOf } from "../shared/validate.ts";
 import { WORKERS, CONTROL_PORT, PROXY_PORT_BASE, SPAWN_AGENTS } from "./config.ts";
 import {
   newId, putSandbox, getSandbox, putMigration, getMigration,
@@ -31,15 +32,16 @@ type Handler = (m: RegExpMatchArray, body: any) => Promise<{ status?: number; bo
 const routes: [string, RegExp, Handler][] = [
   // create + boot a Firecracker VM on a region
   ["POST", /^\/v1\/sandboxes$/, async (_m, b) => {
+    const region = str(b, "region"), cpu = num(b, "cpu"), memoryMb = num(b, "memoryMb");
+    const w = WORKERS[region];
+    if (!w) throw new HttpError(400, `unknown region ${region}`);
     const id = newId("sbx");
-    const w = WORKERS[b.region];
-    if (!w) throw new Error(`unknown region ${b.region}`);
     const info = await jsonFetch<{ hostIp: string }>(`${w.url}/vms`, {
       method: "POST",
-      body: JSON.stringify({ sandboxId: id, cpu: b.cpu, memoryMb: b.memoryMb }),
+      body: JSON.stringify({ sandboxId: id, cpu, memoryMb }),
     });
     const rec: SandboxRecord = {
-      id, region: b.region, cpu: b.cpu, memoryMb: b.memoryMb,
+      id, region, cpu, memoryMb,
       state: "running", ports: [], hostIp: info.hostIp,
     };
     putSandbox(rec);
@@ -48,17 +50,19 @@ const routes: [string, RegExp, Handler][] = [
 
   ["PUT", /^\/v1\/sandboxes\/([^/]+)\/files$/, async (m, b) => {
     const s = mustSandbox(m[1]);
-    const content_b64 = Buffer.from(b.content ?? "", "utf8").toString("base64");
+    const path = str(b, "path"), content = str(b, "content");
+    const content_b64 = Buffer.from(content, "utf8").toString("base64");
     await jsonFetch(`${WORKERS[s.region].url}/vms/${s.id}/files`, {
-      method: "PUT", body: JSON.stringify({ path: b.path, content_b64 }),
+      method: "PUT", body: JSON.stringify({ path, content_b64 }),
     });
-    return { body: { ok: true, path: b.path } };
+    return { body: { ok: true, path } };
   }],
 
   ["POST", /^\/v1\/sandboxes\/([^/]+)\/commands$/, async (m, b) => {
     const s = mustSandbox(m[1]);
+    const command = str(b, "command"), background = bool(b, "background");
     const out = await jsonFetch(`${WORKERS[s.region].url}/vms/${s.id}/exec`, {
-      method: "POST", body: JSON.stringify({ command: b.command, background: b.background }),
+      method: "POST", body: JSON.stringify({ command, background }),
     });
     return { body: out };
   }],
@@ -66,25 +70,27 @@ const routes: [string, RegExp, Handler][] = [
   // expose a guest port behind a stable proxy port
   ["POST", /^\/v1\/sandboxes\/([^/]+)\/ports$/, async (m, b) => {
     const s = mustSandbox(m[1]);
+    const guestPort = num(b, "guestPort");
     const proxyPort = nextProxyPort++;
     const proxy = new Proxy(proxyPort);
     // Publish the guest port on the worker's routable address, then aim the proxy there.
     const pub = await jsonFetch<{ host: string; port: number }>(
       `${WORKERS[s.region].url}/vms/${s.id}/publish`,
-      { method: "POST", body: JSON.stringify({ guestPort: b.guestPort }) },
+      { method: "POST", body: JSON.stringify({ guestPort }) },
     );
     s.pubHost = pub.host; s.pubPort = pub.port;
     proxy.setTarget(pub.host, pub.port);
     await proxy.start();
     proxies.set(s.id, proxy);
-    s.ports.push({ guestPort: b.guestPort, proxyPort });
-    return { body: { guestPort: b.guestPort, proxyPort } };
+    s.ports.push({ guestPort, proxyPort });
+    return { body: { guestPort, proxyPort } };
   }],
 
   // start a migration (idempotent per sandbox+destination)
   ["POST", /^\/v1\/sandboxes\/([^/]+)\/migrations$/, async (m, b) => {
     const s = mustSandbox(m[1]);
-    const dest: string = b.destination;
+    const dest = str(b, "destination");
+    if (!WORKERS[dest]) throw new HttpError(400, `unknown destination ${dest}`);
     const existing = existingMigration(s.id, dest);
     if (existing) return { body: publicMigration(existing) }; // idempotency
 
@@ -110,7 +116,7 @@ const routes: [string, RegExp, Handler][] = [
 
 function mustSandbox(id: string): SandboxRecord {
   const s = getSandbox(id);
-  if (!s) throw new Error(`no such sandbox ${id}`);
+  if (!s) throw new HttpError(404, `no such sandbox ${id}`);
   return s;
 }
 const publicSandbox = (s: SandboxRecord) => ({
@@ -131,7 +137,7 @@ http.createServer((req, res) => {
           res.writeHead(status, { "content-type": "application/json" });
           return res.end(JSON.stringify(out));
         } catch (e: any) {
-          res.writeHead(400, { "content-type": "application/json" });
+          res.writeHead(statusOf(e, 400), { "content-type": "application/json" });
           return res.end(JSON.stringify({ error: String(e?.message ?? e) }));
         }
       }

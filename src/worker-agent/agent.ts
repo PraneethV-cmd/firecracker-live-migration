@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { sleep } from "../shared/http.ts";
+import { HttpError, statusOf } from "../shared/validate.ts";
 import { setupVmNet, teardownVmNet } from "./net.ts";
 import { bootVm, restoreVm, pauseVm, resumeVm, createSnapshot } from "./firecracker.ts";
 import { cloneRootfs, vmDir, snapshotDir, dirSize, rmVmDir } from "./disk.ts";
@@ -19,6 +20,7 @@ const BASE = path.resolve("run", NAME);
 const PUBLIC_HOST = process.env.AGENT_PUBLIC_HOST ?? "127.0.0.1";
 const WIDX = Number(process.env.AGENT_INDEX ?? 0); // worker index; separates host ports too
 const SNAP_FILES = ["vmstate", "memfile", "rootfs.ext4"]; // what travels between hosts
+const SAFE_ID = /^[A-Za-z0-9_-]+$/; // sandbox ids reach the filesystem — reject path traversal
 
 interface Vm {
   id: string; slot: number; sock: string; child: ChildProcess;
@@ -26,6 +28,12 @@ interface Vm {
 }
 const vms = new Map<string, Vm>();
 let nextSlot = 0;
+
+function mustVm(id: string): Vm {
+  const vm = vms.get(id);
+  if (!vm) throw new HttpError(404, `no such vm ${id}`);
+  return vm;
+}
 
 // Stream a file to disk from a peer worker's HTTP endpoint; returns bytes.
 async function downloadFile(url: string, dest: string): Promise<number> {
@@ -77,8 +85,13 @@ async function createVm(id: string, cpu: number, memMb: number): Promise<Vm> {
   const child = await bootVm({ slot, sock, id, rootfsPath: rootfs, vcpus: cpu, memMb, logPath: logPath(id) });
   const vm: Vm = { id, slot, sock, child, cpu, memMb, hostIp: netcfg.hostIp, socats: [] };
   vms.set(id, vm);
-  // Block until the in-guest agent answers (guest boot takes ~10s).
-  for (let i = 0; i < 80 && !(await tcpProbe(netcfg.hostIp, 9000, 500)); i++) await sleep(500);
+  // Block until the in-guest agent answers (guest boot takes ~10s); fail cleanly otherwise.
+  let ready = false;
+  for (let i = 0; i < 80 && !ready; i++) {
+    ready = await tcpProbe(netcfg.hostIp, 9000, 500);
+    if (!ready) await sleep(500);
+  }
+  if (!ready) { await fence(id); throw new Error(`guest ${id} unreachable after boot`); }
   return vm;
 }
 
@@ -96,21 +109,22 @@ async function fence(id: string): Promise<void> {
 type Handler = (m: RegExpMatchArray, body: any) => Promise<unknown>;
 const routes: [string, RegExp, Handler][] = [
   ["POST", /^\/vms$/, async (_m, b) => {
+    if (!SAFE_ID.test(b.sandboxId ?? "")) throw new HttpError(400, "invalid sandboxId");
     const vm = await createVm(b.sandboxId, b.cpu, b.memoryMb);
     return { sandboxId: vm.id, hostIp: vm.hostIp, slot: vm.slot, state: "running" };
   }],
   ["PUT", /^\/vms\/([^/]+)\/files$/, async (m, b) => {
-    const vm = vms.get(m[1])!;
+    const vm = mustVm(m[1]);
     return guestRpc(vm.hostIp, { op: "write", path: b.path, content_b64: b.content_b64 });
   }],
   ["POST", /^\/vms\/([^/]+)\/exec$/, async (m, b) => {
-    const vm = vms.get(m[1])!;
+    const vm = mustVm(m[1]);
     return guestRpc(vm.hostIp, { op: "exec", command: b.command, background: b.background });
   }],
-  ["POST", /^\/vms\/([^/]+)\/pause$/, async (m) => { await pauseVm(vms.get(m[1])!.sock); return { ok: true }; }],
-  ["POST", /^\/vms\/([^/]+)\/resume$/, async (m) => { await resumeVm(vms.get(m[1])!.sock); return { ok: true }; }],
+  ["POST", /^\/vms\/([^/]+)\/pause$/, async (m) => { await pauseVm(mustVm(m[1]).sock); return { ok: true }; }],
+  ["POST", /^\/vms\/([^/]+)\/resume$/, async (m) => { await resumeVm(mustVm(m[1]).sock); return { ok: true }; }],
   ["POST", /^\/vms\/([^/]+)\/snapshot$/, async (m) => {
-    const vm = vms.get(m[1])!;
+    const vm = mustVm(m[1]);
     await pauseVm(vm.sock);
     const dir = snapshotDir(BASE, vm.id);
     await createSnapshot(vm.sock, dir);
@@ -120,6 +134,7 @@ const routes: [string, RegExp, Handler][] = [
   }],
   ["POST", /^\/vms\/restore$/, async (_m, b) => {
     const { sandboxId, sourceUrl, cpu, memoryMb } = b;
+    if (!SAFE_ID.test(sandboxId ?? "")) throw new HttpError(400, "invalid sandboxId");
     const slot = nextSlot++;
     const netcfg = await setupVmNet(slot);
     const snapDir = path.join(vmDir(BASE, sandboxId), "snapshot");
@@ -139,7 +154,7 @@ const routes: [string, RegExp, Handler][] = [
   }],
   // Publish a guest port on this host's routable interface for the proxy to target.
   ["POST", /^\/vms\/([^/]+)\/publish$/, async (m, b) => {
-    return publishPort(vms.get(m[1])!, b.guestPort);
+    return publishPort(mustVm(m[1]), b.guestPort);
   }],
   ["GET", /^\/vms\/([^/]+)\/health$/, async (m) => {
     const vm = vms.get(m[1]);
@@ -158,7 +173,7 @@ function serveSnapshotFile(url: string, res: http.ServerResponse) {
   const [pathPart, query] = url.split("?");
   const id = pathPart.split("/")[2];
   const name = new URLSearchParams(query ?? "").get("name") ?? "";
-  if (!SNAP_FILES.includes(name)) { res.writeHead(400); return res.end(); }
+  if (!SAFE_ID.test(id) || !SNAP_FILES.includes(name)) { res.writeHead(400); return res.end(); }
   const p = path.join(snapshotDir(BASE, id), name);
   if (!fs.existsSync(p)) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(fs.statSync(p).size) });
@@ -182,7 +197,7 @@ http.createServer((req, res) => {
           res.writeHead(200, { "content-type": "application/json" });
           return res.end(JSON.stringify(out));
         } catch (e: any) {
-          res.writeHead(500, { "content-type": "application/json" });
+          res.writeHead(statusOf(e, 500), { "content-type": "application/json" });
           return res.end(JSON.stringify({ error: String(e?.message ?? e) }));
         }
       }
