@@ -1,6 +1,5 @@
-// Automated demonstration: boot on A, stream from one connection, migrate to B
-// WITHOUT reopening that connection, and prove the process moved (boot_id / pid
-// / counter stay continuous). Prints the required metrics report.
+// Automated demo: boot on A, stream from one connection, migrate to B without
+// reopening it, and prove the process moved (boot_id/pid/counter continuous).
 import net from "node:net";
 import fs from "node:fs";
 import { FcClient } from "../src/sdk/index.ts";
@@ -10,8 +9,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface Ev { recvAt: number; boot_id: string; pid: number; counter: number; }
 
-// One long-lived client connection to the proxy. It stays open across the whole
-// migration; we only observe what arrives on it.
+// One long-lived client connection to the proxy; stays open across the migration.
 function openStream(port: number, sink: Ev[]): net.Socket {
   const c = net.connect(port, "127.0.0.1");
   let buf = "";

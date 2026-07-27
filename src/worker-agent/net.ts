@@ -1,15 +1,7 @@
-// Per-VM networking. One network namespace per VM so every guest can use the
-// SAME internal IP/MAC (172.16.0.2) — that's what makes snapshot restore need
-// zero guest netconfig. A veth pair exposes each VM to the host at a UNIQUE
-// address (172.17.<slot>.2), which is what the proxy dials.
-//
-//   host ── fch<slot> 172.17.<slot>.1 ─┐
-//                                       veth
-//   netns fcns<slot> ── fcp<slot> 172.17.<slot>.2   (DNAT -> guest)
-//                    └─ tap0       172.16.0.1  ── guest eth0 172.16.0.2
-//
-// ponytail: iptables DNAT/SNAT per netns. Correct and simple; a bridge would be
-// fewer rules only once there are many VMs. Upgrade to a bridge if slot count grows.
+// Per-VM networking. One netns per VM so every guest reuses the same internal IP
+// (172.16.0.2) => snapshot restore needs zero netconfig. A veth exposes each VM to
+// the host at a unique 172.17.<slot>.2 (the proxy target) via DNAT/SNAT.
+// ponytail: iptables per netns; switch to a bridge if VM count grows.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -23,14 +15,11 @@ function ns(slot: number) {
   return (cmd: string, ...args: string[]) => sh("ip", ["netns", "exec", nsName(slot), cmd, ...args]);
 }
 
-// Both workers share ONE host, so netns names, veth names and host-side subnets
-// must be unique per worker — not just per VM. AGENT_INDEX (0=worker-a, 1=…)
-// carves out a distinct address block and name prefix for each worker.
+// AGENT_INDEX gives each worker a distinct name prefix + subnet on a shared host.
 const WIDX = Number(process.env.AGENT_INDEX ?? 0);
 const octet = (slot: number) => WIDX * 64 + slot; // 0..63 for w0, 64..127 for w1
 
 export const nsName = (slot: number) => `fcns${WIDX}s${slot}`;
-export const tapName = () => "tap0"; // identical in every netns — required for clean restore
 export const hostIpFor = (slot: number) => `172.17.${octet(slot)}.2`;
 const hostVethIp = (slot: number) => `172.17.${octet(slot)}.1`;
 const hostVethName = (slot: number) => `fch${WIDX}s${slot}`;
@@ -43,12 +32,10 @@ export async function setupVmNet(slot: number): Promise<VmNet> {
   const hostVeth = hostVethName(slot);
   const nsVeth = `fcp${WIDX}s${slot}`;
 
-  // Self-heal: clear any stale namespace/veth left by a crashed or uncleaned
-  // previous run for this slot, so "File exists" can't block a fresh setup.
-  await teardownVmNet(slot);
+  await teardownVmNet(slot); // self-heal: clear any stale netns/veth for this slot
   await sh("ip", ["netns", "add", nsn]);
 
-  // tap0 inside the netns — this is what Firecracker attaches to.
+  // tap0 inside the netns — what Firecracker attaches to.
   await nsx("ip", "tuntap", "add", "tap0", "mode", "tap");
   await nsx("ip", "addr", "add", "172.16.0.1/30", "dev", "tap0");
   await nsx("ip", "link", "set", "tap0", "up");
@@ -62,8 +49,7 @@ export async function setupVmNet(slot: number): Promise<VmNet> {
   await nsx("ip", "addr", "add", `${hostIpFor(slot)}/30`, "dev", nsVeth);
   await nsx("ip", "link", "set", nsVeth, "up");
 
-  // Route host->guest: DNAT anything hitting the netns peer IP to the guest,
-  // SNAT replies back so the host sees them coming from the address it dialed.
+  // Route host->guest: DNAT the netns peer IP to the guest, SNAT replies back.
   await nsx("sh", "-c", "echo 1 > /proc/sys/net/ipv4/ip_forward");
   await nsx("iptables", "-t", "nat", "-A", "PREROUTING", "-d", hostIpFor(slot), "-j", "DNAT", "--to-destination", "172.16.0.2");
   await nsx("iptables", "-t", "nat", "-A", "POSTROUTING", "-s", "172.16.0.2", "-j", "SNAT", "--to-source", hostIpFor(slot));

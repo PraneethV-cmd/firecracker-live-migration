@@ -1,8 +1,6 @@
-// The migration state machine. The whole reliability story lives here:
-//   - source is PAUSED only after precheck passes
-//   - source is FENCED only after the destination is confirmed healthy
-//   - any failure before fencing => resume source, clean up destination (rollback)
-// So there is never more than one live VM, and a failed move loses nothing.
+// The migration state machine. Reliability core: source is fenced only after the
+// destination is healthy, and any failure before fencing rolls back to the source
+// — so there's never more than one live VM and a failed move loses nothing.
 import { jsonFetch } from "../shared/http.ts";
 import { WORKERS } from "./config.ts";
 import { getSandbox, putMigration } from "./state.ts";
@@ -36,7 +34,7 @@ export async function runMigration(m: Migration, proxy: Proxy): Promise<void> {
     set("pausing");
     pauseStart = now();
     set("snapshotting");
-    const snap = await jsonFetch<{ snapshotDir: string; bytes: number }>(
+    const snap = await jsonFetch<{ bytes: number }>(
       `${src}/vms/${m.sandboxId}/snapshot`, { method: "POST" },
     );
     set("copying-disk", { bytesTotal: snap.bytes });
@@ -55,9 +53,7 @@ export async function runMigration(m: Migration, proxy: Proxy): Promise<void> {
     );
     set("restoring", { bytesTransferred: restored.bytes });
 
-    // [6] RESUME destination. It loaded PAUSED; a paused guest can't answer a
-    // health probe, so resume first. If health then fails, rollback kills B and
-    // resumes A — so there's still never two active copies.
+    // [6] RESUME destination before health — a paused guest can't answer a probe.
     set("resuming");
     await jsonFetch(`${dst}/vms/${m.sandboxId}/resume`, { method: "POST" });
     const pauseMs = now() - pauseStart; // VM frozen from A-pause to B-resume
@@ -66,8 +62,7 @@ export async function runMigration(m: Migration, proxy: Proxy): Promise<void> {
     set("health");
     if (!(await waitHealthy(dst, m.sandboxId))) throw new Error("destination unhealthy");
 
-    // [8] CUTOVER — publish the guest port on B's host, then repoint the proxy
-    // there; the client stream resumes here.
+    // [8] CUTOVER — publish the guest port on B's host, repoint the proxy there.
     set("cutover");
     const guestPort = sandbox.ports[0]?.guestPort;
     if (guestPort !== undefined) {
@@ -104,13 +99,11 @@ async function waitHealthy(dstUrl: string, id: string, tries = 40): Promise<bool
   return false;
 }
 
-// Resume the source and tear down the half-built destination. Source was paused
-// but never fenced, so the client continues from A after the gap.
+// Resume the source (never fenced) and tear down the half-built destination.
 async function rollback(m: Migration, src: string, dst: string, pauseStart: number, proxy: Proxy) {
   if (!pauseStart) return; // never paused -> nothing to undo
   const sandbox = getSandbox(m.sandboxId)!;
-  // pubHost/pubPort are only updated AFTER a successful cutover, so here they
-  // still point at A (source). Aim the proxy back and resume A.
+  // pubHost/pubPort still point at A here (only updated after a good cutover).
   if (sandbox.pubHost && sandbox.pubPort) proxy.setTarget(sandbox.pubHost, sandbox.pubPort);
   await jsonFetch(`${src}/vms/${m.sandboxId}/resume`, { method: "POST" }).catch(() => {});
   await jsonFetch(`${dst}/vms/${m.sandboxId}`, { method: "DELETE" }).catch(() => {});

@@ -1,12 +1,6 @@
 // Shared types across control-plane, worker-agent and SDK.
 
-export type Region = string; // "worker-a" | "worker-b" — a node/worker/region
-
-export interface SandboxSpec {
-  region: Region;
-  cpu: number;
-  memoryMb: number;
-}
+export type Region = string; // a node/worker/region, e.g. "worker-a"
 
 export interface Sandbox {
   id: string;
@@ -19,12 +13,11 @@ export interface Sandbox {
 
 export interface ExposedPort {
   guestPort: number;
-  // Stable client-facing port on the proxy. Never changes across migrations.
-  proxyPort: number;
+  proxyPort: number; // stable client-facing port; never changes across migrations
 }
 
-// Migration is a linear state machine. Order matters: source is only fenced
-// after the destination is confirmed healthy (see docs).
+// Linear migration state machine. Order matters: source is fenced only after the
+// destination is healthy, so there's never more than one live VM.
 export const MIGRATION_PHASES = [
   "precheck",     // dest reachable + compatible (fail here => source untouched)
   "pausing",      // PATCH /vm {Paused} on source; client gap begins
@@ -33,7 +26,7 @@ export const MIGRATION_PHASES = [
   "transferring", // move vmstate + memfile + rootfs to dest
   "restoring",    // new FC process on dest, PUT /snapshot/load (loads PAUSED)
   "resuming",     // PATCH /vm {Resumed} on dest — before health, so guest can answer
-  "health",       // dest guest + server answering?
+  "health",       // dest guest answering?
   "cutover",      // repoint proxy to dest; client stream resumes here
   "fencing",      // kill source FC + free its resources
   "done",
@@ -52,12 +45,6 @@ export interface Migration {
   bytesTotal: number;
   startedAt: number;
   finishedAt?: number;
-  pauseMs?: number;   // measured VM pause (pausing -> resumed)
+  pauseMs?: number; // measured VM pause (pausing -> resumed)
   error?: string;
 }
-
-// --- worker-agent internal API payloads ---
-export interface CreateVmReq { sandboxId: string; cpu: number; memoryMb: number; }
-export interface VmInfo { sandboxId: string; hostIp: string; slot: number; state: string; }
-export interface SnapshotRes { snapshotDir: string; bytes: number; }
-export interface RestoreReq { sandboxId: string; snapshotDir: string; cpu: number; memoryMb: number; }

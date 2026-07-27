@@ -1,6 +1,5 @@
-// Per-VM working directories + the writable-disk and snapshot file movement.
-// Firecracker does NOT flush block devices into their backing file for you, so
-// the rootfs.ext4 must be copied explicitly as part of migration.
+// Per-VM working directories + writable rootfs. FC won't flush block devices to
+// their backing file, so the rootfs is copied explicitly during migration.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -21,24 +20,6 @@ export function cloneRootfs(base: string, id: string): string {
 
 export function snapshotDir(base: string, id: string): string {
   return path.join(vmDir(base, id), "snapshot");
-}
-
-// Copy a directory tree, returning total bytes moved. This IS the "transfer":
-// locally it's a copy on the shared fs; on two hosts swap for scp/rsync (same
-// call site). ponytail: cp now, scp when workers are on different machines.
-export function copyDir(src: string, dest: string): number {
-  fs.mkdirSync(dest, { recursive: true });
-  let bytes = 0;
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) bytes += copyDir(s, d);
-    else {
-      fs.copyFileSync(s, d);
-      bytes += fs.statSync(d).size;
-    }
-  }
-  return bytes;
 }
 
 export function dirSize(dir: string): number {

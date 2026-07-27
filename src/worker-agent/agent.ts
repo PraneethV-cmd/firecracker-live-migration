@@ -1,7 +1,5 @@
 // Worker agent: one per node. Owns the Firecracker processes, netns/TAPs and
-// working dirs for every VM on this node. The control-plane talks to it over a
-// small internal HTTP API. Symmetric — the same agent can be a migration source
-// or destination.
+// working dirs for its VMs. Symmetric — can be a migration source or destination.
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
@@ -17,8 +15,7 @@ import { cloneRootfs, vmDir, snapshotDir, dirSize, rmVmDir } from "./disk.ts";
 const NAME = process.env.AGENT_NAME ?? "worker";
 const PORT = Number(process.env.AGENT_PORT ?? 7001);
 const BASE = path.resolve("run", NAME);
-// Address other machines use to reach THIS host (the proxy target). Defaults to
-// localhost for the single-host demo; set to the worker's routable IP on cloud.
+// Address other machines use to reach this host; set to the routable IP on cloud.
 const PUBLIC_HOST = process.env.AGENT_PUBLIC_HOST ?? "127.0.0.1";
 const WIDX = Number(process.env.AGENT_INDEX ?? 0); // worker index; separates host ports too
 const SNAP_FILES = ["vmstate", "memfile", "rootfs.ext4"]; // what travels between hosts
@@ -80,8 +77,7 @@ async function createVm(id: string, cpu: number, memMb: number): Promise<Vm> {
   const child = await bootVm({ slot, sock, id, rootfsPath: rootfs, vcpus: cpu, memMb, logPath: logPath(id) });
   const vm: Vm = { id, slot, sock, child, cpu, memMb, hostIp: netcfg.hostIp, socats: [] };
   vms.set(id, vm);
-  // Block until the in-guest agent answers — the guest OS + service take ~10s to
-  // boot, and callers (files.write/commands.run) need it reachable.
+  // Block until the in-guest agent answers (guest boot takes ~10s).
   for (let i = 0; i < 80 && !(await tcpProbe(netcfg.hostIp, 9000, 500)); i++) await sleep(500);
   return vm;
 }
@@ -118,8 +114,7 @@ const routes: [string, RegExp, Handler][] = [
     await pauseVm(vm.sock);
     const dir = snapshotDir(BASE, vm.id);
     await createSnapshot(vm.sock, dir);
-    // Copy ONLY the writable rootfs into the snapshot dir (NOT the whole vmDir —
-    // that holds the live fc.sock, which copyFileSync can't copy). Travels together.
+    // Copy only the rootfs (not the whole vmDir — it holds the live fc.sock).
     fs.copyFileSync(path.join(vmDir(BASE, vm.id), "rootfs.ext4"), path.join(dir, "rootfs.ext4"));
     return { snapshotDir: dir, bytes: dirSize(dir) };
   }],
@@ -129,9 +124,7 @@ const routes: [string, RegExp, Handler][] = [
     const netcfg = await setupVmNet(slot);
     const snapDir = path.join(vmDir(BASE, sandboxId), "snapshot");
     fs.mkdirSync(snapDir, { recursive: true });
-    // The transfer: download the snapshot files from the SOURCE worker over
-    // HTTP. Works whether the source is on this host or a machine in another
-    // region — the only requirement is that its agent port is reachable.
+    // The transfer: pull the snapshot files from the source worker over HTTP.
     let bytes = 0;
     for (const name of SNAP_FILES) {
       bytes += await downloadFile(`${sourceUrl}/vms/${sandboxId}/snapshot-file?name=${name}`, path.join(snapDir, name));
@@ -144,8 +137,7 @@ const routes: [string, RegExp, Handler][] = [
     vms.set(sandboxId, { id: sandboxId, slot, sock: sockPath(sandboxId), child, cpu, memMb: memoryMb, hostIp: netcfg.hostIp, socats: [] });
     return { hostIp: netcfg.hostIp, slot, bytes };
   }],
-  // Publish a guest port on this host's routable interface; returns host:port
-  // for the proxy to target. Called at expose and again on the dest at cutover.
+  // Publish a guest port on this host's routable interface for the proxy to target.
   ["POST", /^\/vms\/([^/]+)\/publish$/, async (m, b) => {
     return publishPort(vms.get(m[1])!, b.guestPort);
   }],
@@ -161,8 +153,7 @@ const routes: [string, RegExp, Handler][] = [
   }],
 ];
 
-// Serve a snapshot file to a peer worker (the network transfer). Raw bytes, so
-// handled before the JSON router.
+// Serve a snapshot file to a peer worker (raw bytes; handled before the JSON router).
 function serveSnapshotFile(url: string, res: http.ServerResponse) {
   const [pathPart, query] = url.split("?");
   const id = pathPart.split("/")[2];

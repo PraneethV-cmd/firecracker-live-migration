@@ -68,8 +68,7 @@ const routes: [string, RegExp, Handler][] = [
     const s = mustSandbox(m[1]);
     const proxyPort = nextProxyPort++;
     const proxy = new Proxy(proxyPort);
-    // Ask the worker to publish the guest port on its routable host address,
-    // then aim the proxy there (works whether the worker is local or remote).
+    // Publish the guest port on the worker's routable address, then aim the proxy there.
     const pub = await jsonFetch<{ host: string; port: number }>(
       `${WORKERS[s.region].url}/vms/${s.id}/publish`,
       { method: "POST", body: JSON.stringify({ guestPort: b.guestPort }) },

@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
-"""Counter server. Streams one JSON line per second:
+"""Counter server: one JSON line/second with boot_id, pid, counter, time.
 
-  boot_id  - /proc/sys/kernel/random/boot_id, fixed for a kernel's lifetime.
-             Same kernel restored from snapshot => same boot_id. A reboot changes it.
-  pid      - our process id. Restored from memory => same pid. A restart changes it.
-  counter  - a background ticker, +1 per second. Restored => continues (5 -> 6).
-             A restart resets it to 0.
+These three prove a real migration: restore-from-memory keeps them (same boot_id,
+same pid, counter continues 5->6); a reboot/restart would reset all three.
 
-Why a background ticker + per-connection threads (not one blocking loop): a live
-migration snapshots this process mid-send. On the destination the guest's TCP
-stack still believes the OLD connection is alive (it never saw a FIN), so a
-single-connection server would keep writing into the dead socket and never
-accept the proxy's NEW connection. Keeping accept() always ready — and the
-counter independent of any socket — is what lets the stream resume after cutover.
+Background ticker + per-connection threads (not one blocking loop): migration
+snapshots this mid-send, and the destination's TCP stack still thinks the old
+connection is alive (no FIN), so a single-connection server would keep writing to
+the dead socket and never accept the proxy's new one. accept() must stay ready
+and the counter must be independent of any socket.
 """
 import json, os, socket, threading, time
 
