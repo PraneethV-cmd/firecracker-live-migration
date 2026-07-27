@@ -87,6 +87,31 @@ const routes: [string, RegExp, Handler][] = [
     return { body: { guestPort, proxyPort } };
   }],
 
+  // reset: destroy the VM and cold-boot a fresh one in place. New Firecracker
+  // process => new boot_id + new pid, and the rootfs is re-cloned so the counter
+  // starts at 0. The opposite of migration — proves restart != migrate.
+  ["POST", /^\/v1\/sandboxes\/([^/]+)\/reset$/, async (m) => {
+    const s = mustSandbox(m[1]);
+    const url = WORKERS[s.region].url;
+    await jsonFetch(`${url}/vms/${s.id}`, { method: "DELETE" }).catch(() => {}); // fence current
+    const info = await jsonFetch<{ hostIp: string }>(`${url}/vms`, {
+      method: "POST", body: JSON.stringify({ sandboxId: s.id, cpu: s.cpu, memoryMb: s.memoryMb }),
+    });
+    s.hostIp = info.hostIp;
+    await jsonFetch(`${url}/vms/${s.id}/exec`, {
+      method: "POST", body: JSON.stringify({ command: "python3 /opt/guest/server.py", background: true }),
+    });
+    const port = s.ports[0];
+    if (port) { // re-publish the fresh VM and repoint the proxy at it
+      const pub = await jsonFetch<{ host: string; port: number }>(
+        `${url}/vms/${s.id}/publish`, { method: "POST", body: JSON.stringify({ guestPort: port.guestPort }) },
+      );
+      s.pubHost = pub.host; s.pubPort = pub.port;
+      proxies.get(s.id)?.setTarget(pub.host, pub.port);
+    }
+    return { body: publicSandbox(s) };
+  }],
+
   // start a migration (idempotent per sandbox+destination)
   ["POST", /^\/v1\/sandboxes\/([^/]+)\/migrations$/, async (m, b) => {
     const s = mustSandbox(m[1]);

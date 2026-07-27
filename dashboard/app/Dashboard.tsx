@@ -206,6 +206,22 @@ export default function Dashboard({
     }, 400);
   }
 
+  async function reset() {
+    if (!sandbox) return;
+    setBusy(true);
+    setEvents([]); // fresh boot — old counter/pid/boot_id are gone
+    try {
+      const s: Sandbox = await post(`/v1/sandboxes/${sandbox.id}/reset`, {});
+      region.current = s.region;
+      setSandbox(s);
+      setLog((p) => [...p, { kind: "mark", ok: false, text: "reset — cold boot: new boot_id, new pid, counter back to 0" }]);
+    } catch (e: any) {
+      setLog((p) => [...p, { kind: "mark", ok: false, text: `reset failed: ${e?.message ?? e}` }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function cancel() {
     if (!sandbox || !mig?.id) return;
     try {
@@ -300,6 +316,14 @@ export default function Dashboard({
               title="Pauses + snapshots the source, then forces the destination to fail — the real rollback path runs and the VM stays put."
             >
               Demo failure &amp; rollback
+            </button>
+            <button
+              className="ghost"
+              onClick={reset}
+              disabled={busy}
+              title="Cold-boot a fresh VM in place — boot_id, pid and counter all reset. The opposite of migration."
+            >
+              Reset (cold boot)
             </button>
           </>
         )}
