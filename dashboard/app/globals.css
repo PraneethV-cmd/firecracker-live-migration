@@ -1,0 +1,46 @@
+/* Force LIGHT mode: oat uses light-dark(), which follows color-scheme. */
+:root { color-scheme: light; }
+
+.wrap { max-width: 900px; margin: 0 auto; padding: 2rem 1rem; }
+header h2 { margin-bottom: .25rem; }
+.sub { color: color-mix(in srgb, var(--foreground) 60%, transparent); margin-top: 0; }
+.loc { color: color-mix(in srgb, var(--foreground) 55%, transparent); font-size: .8rem; }
+
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+
+/* node cards */
+.nodes { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1.25rem 0; }
+.node {
+  display: flex; align-items: center; gap: .75rem; padding: 1rem;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  opacity: .6; transition: all .3s;
+}
+.node.active { opacity: 1; border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+.node strong { display: block; }
+.node .dot { width: 10px; height: 10px; border-radius: 50%; background: color-mix(in srgb, var(--foreground) 40%, transparent); }
+.node.active .dot { background: var(--primary); }
+.node .here { margin-left: auto; font-size: .7rem; color: var(--primary); border: 1px solid var(--primary); padding: .1rem .45rem; border-radius: 5px; }
+
+/* metric tiles */
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; margin: 1.25rem 0; }
+.tile { display: flex; flex-direction: column; gap: .2rem; padding: .9rem 1rem; }
+.tile .v { font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+
+.controls { display: flex; align-items: center; gap: 1rem; margin: 1.25rem 0; }
+.controls button { width: auto; }
+.controls progress { flex: 1; }
+
+/* event log */
+.log { padding: 1rem; }
+.log-head { font-weight: 600; margin-bottom: .5rem; }
+.lines { max-height: 320px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: .78rem; }
+.line { padding: .15rem 0; border-bottom: 1px solid var(--border); white-space: nowrap; overflow-x: auto; }
+.line code { background: none; padding: 0; color: var(--foreground); }
+.tag { display: inline-block; min-width: 60px; margin-right: .5rem; padding: 0 .35rem; border-radius: 4px; font-size: .7rem; color: #fff; }
+.tag.worker-a { background: #1d4ed8; }
+.tag.worker-b { background: #047857; }
+.mark { margin: .4rem 0; padding: .45rem .6rem; border-radius: 6px; font-weight: 600; white-space: normal; }
+.mark.ok { background: color-mix(in srgb, var(--primary) 15%, transparent); color: var(--primary); }
+.mark.bad { background: rgba(220, 38, 38, .14); color: #b91c1c; }
+
+footer { margin-top: 1.5rem; }

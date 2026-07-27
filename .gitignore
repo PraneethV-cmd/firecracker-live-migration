@@ -3,3 +3,4 @@ assets/
 run/
 dist/
 *.log
+.next/

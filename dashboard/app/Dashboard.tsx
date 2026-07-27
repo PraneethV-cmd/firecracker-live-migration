@@ -1,48 +1,58 @@
+"use client";
+
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-// Point at the control-plane. Override with VITE_API_BASE for a cloud host.
-const API = (import.meta as any).env?.VITE_API_BASE || "http://localhost:8080";
 const J = { "content-type": "application/json" };
-
 const NODES: Record<string, { label: string; loc: string }> = {
   "worker-a": { label: "worker-a", loc: "us-east1 · Virginia" },
   "worker-b": { label: "worker-b", loc: "us-west1 · Oregon" },
 };
 const other = (r: string) => (r === "worker-a" ? "worker-b" : "worker-a");
+const terminal = (p: string) => ["done", "failed", "rolled-back"].includes(p);
 
 interface Ev { boot_id: string; pid: number; counter: number; time: string }
 interface Sandbox { id: string; region: string; cpu: number; memoryMb: number; ports: { proxyPort: number }[] }
 interface Mig { id: string; phase: string; bytesTransferred: number; bytesTotal: number; pauseMs?: number; error?: string }
 type LogItem = { kind: "event"; ev: Ev; region: string } | { kind: "mark"; text: string; ok: boolean };
 
-const post = (p: string, b: unknown) => fetch(`${API}${p}`, { method: "POST", headers: J, body: JSON.stringify(b) }).then((r) => r.json());
-const get = (p: string) => fetch(`${API}${p}`).then((r) => r.json());
-const terminal = (p: string) => ["done", "failed", "rolled-back"].includes(p);
+export default function Dashboard({ apiBase, initial }: { apiBase: string; initial: Sandbox[] }) {
+  const post = (p: string, b: unknown) => fetch(`${apiBase}${p}`, { method: "POST", headers: J, body: JSON.stringify(b) }).then((r) => r.json());
+  const get = (p: string) => fetch(`${apiBase}${p}`).then((r) => r.json());
 
-export default function App() {
-  const [sandbox, setSandbox] = useState<Sandbox | null>(null);
+  const [sandbox, setSandbox] = useState<Sandbox | null>(initial[0] ?? null);
   const [events, setEvents] = useState<Ev[]>([]);
   const [log, setLog] = useState<LogItem[]>([]);
   const [mig, setMig] = useState<Mig | null>(null);
   const [busy, setBusy] = useState(false);
-  const region = useRef("");
+  const region = useRef(initial[0]?.region ?? "");
   const logEnd = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { get("/v1/sandboxes").then((l) => { if (l?.length) { region.current = l[0].region; setSandbox(l[0]); } }).catch(() => {}); }, []);
+  // Retry: if there's no VM yet (or the control plane wasn't reachable at load),
+  // poll until one appears. Fixes the "loaded before the tunnel was up" race.
+  useEffect(() => {
+    if (sandbox) return;
+    const t = setInterval(async () => {
+      try {
+        const l = await get("/v1/sandboxes");
+        if (l?.length) { region.current = l[0].region; setSandbox(l[0]); }
+      } catch { /* keep retrying */ }
+    }, 3000);
+    return () => clearInterval(t);
+  }, [sandbox]);
 
-  // Live stream of guest events via SSE — survives the migration.
+  // Live guest stream via SSE — survives the migration.
   useEffect(() => {
     if (!sandbox) return;
-    const es = new EventSource(`${API}/v1/sandboxes/${sandbox.id}/events`);
+    const es = new EventSource(`${apiBase}/v1/sandboxes/${sandbox.id}/events`);
     es.onmessage = (e) => {
       try {
         const ev: Ev = JSON.parse(e.data);
         setEvents((p) => [...p.slice(-120), ev]);
         setLog((p) => [...p.slice(-300), { kind: "event", ev, region: region.current }]);
-      } catch { /* ignore partial */ }
+      } catch { /* partial line */ }
     };
     return () => es.close();
-  }, [sandbox?.id]);
+  }, [sandbox?.id, apiBase]);
 
   useEffect(() => { logEnd.current?.scrollIntoView({ behavior: "smooth" }); }, [log.length]);
 
@@ -84,58 +94,50 @@ export default function App() {
   const migrating = !!mig && !terminal(mig.phase);
 
   return (
-    <main className="container">
+    <main className="wrap">
       <header>
         <h2>🔥 Firecracker Live Migration</h2>
-        <p>A running microVM moving between regions — same process, continuous stream.</p>
+        <p className="sub">A running microVM moving between regions — same process, continuous stream.</p>
       </header>
 
-      {/* node row */}
-      <div className="nodes">
+      <section className="nodes">
         {Object.entries(NODES).map(([key, n]) => (
-          <article key={key} className={`node ${sandbox?.region === key ? "active" : ""}`}>
-            <div className="dot" />
+          <div key={key} className={`node ${sandbox?.region === key ? "active" : ""}`}>
+            <span className="dot" />
             <div>
               <strong>{n.label}</strong>
-              <small>{n.loc}</small>
+              <span className="loc">{n.loc}</span>
             </div>
-            {sandbox?.region === key && <span className="badge">VM here</span>}
-          </article>
+            {sandbox?.region === key && <span className="here">VM here</span>}
+          </div>
         ))}
-      </div>
+      </section>
 
-      {/* metric tiles */}
-      <div className="tiles">
+      <section className="tiles">
         <Tile label="counter" value={latest ? latest.counter : "—"} hint="in-memory, +1/s" />
         <Tile label="pid" value={latest ? latest.pid : "—"} hint="same = same process" />
         <Tile label="boot_id" value={latest ? latest.boot_id.slice(0, 8) : "—"} hint="same = same kernel" />
         <Tile label="events" value={events.length} hint="received on one conn" />
         <Tile label="last pause" value={mig?.pauseMs != null ? `${mig.pauseMs} ms` : "—"} hint="VM frozen" />
         <Tile label="moved" value={mig?.bytesTransferred ? `${(mig.bytesTransferred / 1e6).toFixed(0)} MB` : "—"} hint="snapshot + disk" />
-      </div>
+      </section>
 
-      {/* controls */}
-      <div className="controls">
+      <section className="controls">
         {!sandbox ? (
-          <button onClick={provision} aria-busy={busy} disabled={busy}>
-            {busy ? "Provisioning…" : "Provision VM on worker-a"}
-          </button>
+          <button onClick={provision} disabled={busy}>{busy ? "Provisioning…" : "Provision VM on worker-a"}</button>
         ) : (
-          <button onClick={migrate} aria-busy={busy} disabled={busy}>
-            {migrating ? `Migrating… (${mig!.phase})` : `Migrate to ${other(sandbox.region)}`}
-          </button>
+          <button onClick={migrate} disabled={busy}>{migrating ? `Migrating… (${mig!.phase})` : `Migrate to ${other(sandbox.region)}`}</button>
         )}
         {migrating && <progress value={mig!.bytesTransferred || undefined} max={mig!.bytesTotal || undefined} />}
-      </div>
+      </section>
 
-      {/* live log */}
-      <article className="log">
-        <header>Event log <small>(before / after migration)</small></header>
+      <section className="log card">
+        <div className="log-head">Event log <span className="loc">before / after migration</span></div>
         <div className="lines">
-          {log.length === 0 && <div className="empty">waiting for events…</div>}
+          {log.length === 0 && <div className="loc">waiting for events…</div>}
           {log.map((it, i) =>
             it.kind === "mark" ? (
-              <div key={i} className={`line mark ${it.ok ? "ok" : "bad"}`}>⇄ {it.text}</div>
+              <div key={i} className={`mark ${it.ok ? "ok" : "bad"}`}>⇄ {it.text}</div>
             ) : (
               <div key={i} className="line">
                 <span className={`tag ${it.region}`}>{it.region}</span>
@@ -145,19 +147,19 @@ export default function App() {
           )}
           <div ref={logEnd} />
         </div>
-      </article>
+      </section>
 
-      <footer><small>control plane: {API}</small></footer>
+      <footer className="loc">control plane: {apiBase}</footer>
     </main>
   );
 }
 
 function Tile({ label, value, hint }: { label: string; value: ReactNode; hint: string }) {
   return (
-    <article className="tile">
-      <small>{label}</small>
+    <div className="tile card">
+      <span className="loc">{label}</span>
       <div className="v">{value}</div>
-      <small className="hint">{hint}</small>
-    </article>
+      <span className="loc">{hint}</span>
+    </div>
   );
 }
