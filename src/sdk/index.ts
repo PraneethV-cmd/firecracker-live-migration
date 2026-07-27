@@ -2,7 +2,7 @@
 import { jsonFetch, sleep } from "../shared/http.ts";
 import type { Migration } from "../shared/types.ts";
 
-const TERMINAL = new Set(["done", "failed", "rolled-back"]);
+const TERMINAL = new Set(["done", "failed", "rolled-back", "cancelled"]);
 
 export class FcClient {
   constructor(private readonly base: string) {}

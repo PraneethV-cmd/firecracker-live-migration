@@ -36,7 +36,7 @@ export function existingMigration(sandboxId: string, dest: string): Migration | 
   const id = activeMigrationKey.get(migrationKey(sandboxId, dest));
   const m = id ? migrations.get(id) : undefined;
   // only "reuse" if still running
-  return m && !["done", "failed", "rolled-back"].includes(m.phase) ? m : undefined;
+  return m && !["done", "failed", "rolled-back", "cancelled"].includes(m.phase) ? m : undefined;
 }
 export function claimMigration(sandboxId: string, dest: string, id: string) {
   activeMigrationKey.set(migrationKey(sandboxId, dest), id);

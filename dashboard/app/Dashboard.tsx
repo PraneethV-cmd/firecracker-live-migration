@@ -8,7 +8,7 @@ const NODES: Record<string, { label: string; loc: string }> = {
   "worker-b": { label: "worker-b", loc: "us-west1 · Oregon" },
 };
 const other = (r: string) => (r === "worker-a" ? "worker-b" : "worker-a");
-const terminal = (p: string) => ["done", "failed", "rolled-back"].includes(p);
+const terminal = (p: string) => ["done", "failed", "rolled-back", "cancelled"].includes(p);
 
 interface Ev {
   boot_id: string;
@@ -107,7 +107,10 @@ export default function Dashboard({
 
   // Migration history (poll lightly so CLI-triggered migrations show up too).
   useEffect(() => {
-    const load = () => get("/v1/migrations").then(setHistory).catch(() => {});
+    const load = () =>
+      get("/v1/migrations")
+        .then(setHistory)
+        .catch(() => {});
     load();
     const t = setInterval(load, 5000);
     return () => clearInterval(t);
@@ -129,7 +132,14 @@ export default function Dashboard({
       region.current = s.region;
       setSandbox(s);
     } catch (e: any) {
-      setLog((p) => [...p, { kind: "mark", ok: false, text: `provision failed: ${e?.message ?? e}` }]);
+      setLog((p) => [
+        ...p,
+        {
+          kind: "mark",
+          ok: false,
+          text: `provision failed: ${e?.message ?? e}`,
+        },
+      ]);
     } finally {
       setBusy(false);
     }
@@ -143,9 +153,19 @@ export default function Dashboard({
     setMig({ id: "", phase: "starting", bytesTransferred: 0, bytesTotal: 0 });
     let started: Mig;
     try {
-      started = await post(`/v1/sandboxes/${sandbox.id}/migrations`, { destination: dest, fault });
+      started = await post(`/v1/sandboxes/${sandbox.id}/migrations`, {
+        destination: dest,
+        fault,
+      });
     } catch (e: any) {
-      setLog((p) => [...p, { kind: "mark", ok: false, text: `migrate failed to start: ${e?.message ?? e}` }]);
+      setLog((p) => [
+        ...p,
+        {
+          kind: "mark",
+          ok: false,
+          text: `migrate failed to start: ${e?.message ?? e}`,
+        },
+      ]);
       setMig(null);
       setBusy(false);
       return;
@@ -165,14 +185,34 @@ export default function Dashboard({
           setSandbox((s) => (s ? { ...s, region: dest } : s));
           setLog((p) => [
             ...p,
-            { kind: "mark", ok: true, text: `migrated ${from} → ${dest} · pause ${cur.pauseMs}ms · ${(cur.bytesTransferred / 1e6).toFixed(0)} MB moved` },
+            {
+              kind: "mark",
+              ok: true,
+              text: `migrated ${from} → ${dest} · pause ${cur.pauseMs}ms · ${(cur.bytesTransferred / 1e6).toFixed(0)} MB moved`,
+            },
           ]);
         } else {
-          setLog((p) => [...p, { kind: "mark", ok: false, text: `migration ${cur.phase}: ${cur.error ?? ""}` }]);
+          setLog((p) => [
+            ...p,
+            {
+              kind: "mark",
+              ok: false,
+              text: `migration ${cur.phase}: ${cur.error ?? ""}`,
+            },
+          ]);
         }
         setBusy(false);
       }
     }, 400);
+  }
+
+  async function cancel() {
+    if (!sandbox || !mig?.id) return;
+    try {
+      await post(`/v1/sandboxes/${sandbox.id}/migrations/${mig.id}/cancel`, {});
+    } catch {
+      /* best-effort; the poll will reflect the outcome */
+    }
   }
 
   const latest = events[events.length - 1];
@@ -253,17 +293,26 @@ export default function Dashboard({
                 ? `Migrating… (${mig!.phase})`
                 : `Migrate to ${other(sandbox.region)}`}
             </button>
-            <button className="danger" onClick={() => migrate("restore")} disabled={busy}
-              title="Pauses + snapshots the source, then forces the destination to fail — the real rollback path runs and the VM stays put.">
-              💥 Demo failure &amp; rollback
+            <button
+              className="danger"
+              onClick={() => migrate("restore")}
+              disabled={busy}
+              title="Pauses + snapshots the source, then forces the destination to fail — the real rollback path runs and the VM stays put."
+            >
+              Demo failure &amp; rollback
             </button>
           </>
         )}
         {migrating && (
-          <progress
-            value={mig!.bytesTransferred || undefined}
-            max={mig!.bytesTotal || undefined}
-          />
+          <>
+            <progress
+              value={mig!.bytesTransferred || undefined}
+              max={mig!.bytesTotal || undefined}
+            />
+            <button className="danger" onClick={cancel} disabled={!mig!.id}>
+              Cancel
+            </button>
+          </>
         )}
       </section>
 
@@ -292,24 +341,54 @@ export default function Dashboard({
       {history.length > 0 && (
         <section className="log card">
           <div className="log-head">
-            Migration history <span className="loc">per-phase timing shows where the time goes</span>
+            Migration history{" "}
+            <span className="loc">
+              per-phase timing shows where the time goes
+            </span>
           </div>
           <table className="hist">
             <thead>
-              <tr><th>route</th><th>result</th><th>pause</th><th>moved</th><th>total</th><th>phases</th></tr>
+              <tr>
+                <th>route</th>
+                <th>result</th>
+                <th>pause</th>
+                <th>moved</th>
+                <th>total</th>
+                <th>phases</th>
+              </tr>
             </thead>
             <tbody>
               {history.map((h) => (
                 <tr key={h.id}>
-                  <td>{h.from} → {h.to}</td>
-                  <td><span className={`res ${h.phase}`}>{h.phase}</span></td>
-                  <td>{h.pauseMs != null ? `${(h.pauseMs / 1000).toFixed(1)}s` : "—"}</td>
-                  <td>{h.bytesTransferred ? `${(h.bytesTransferred / 1e6).toFixed(0)} MB` : "—"}</td>
-                  <td>{h.finishedAt && h.startedAt ? `${((h.finishedAt - h.startedAt) / 1000).toFixed(1)}s` : "—"}</td>
+                  <td>
+                    {h.from} → {h.to}
+                  </td>
+                  <td>
+                    <span className={`res ${h.phase}`}>{h.phase}</span>
+                  </td>
+                  <td>
+                    {h.pauseMs != null
+                      ? `${(h.pauseMs / 1000).toFixed(1)}s`
+                      : "—"}
+                  </td>
+                  <td>
+                    {h.bytesTransferred
+                      ? `${(h.bytesTransferred / 1e6).toFixed(0)} MB`
+                      : "—"}
+                  </td>
+                  <td>
+                    {h.finishedAt && h.startedAt
+                      ? `${((h.finishedAt - h.startedAt) / 1000).toFixed(1)}s`
+                      : "—"}
+                  </td>
                   <td className="phases">
-                    {(h.timings ?? []).filter((t) => t.ms >= 50).map((t) => (
-                      <span key={t.phase} className="chip">{t.phase} {(t.ms / 1000).toFixed(1)}s</span>
-                    ))}
+                    {(h.timings ?? [])
+                      .filter((t) => t.ms >= 50)
+                      .map((t) => (
+                        <span key={t.phase} className="chip">
+                          {t.phase} {(t.ms / 1000).toFixed(1)}s
+                        </span>
+                      ))}
                     {h.error && <span className="chip err">{h.error}</span>}
                   </td>
                 </tr>

@@ -9,6 +9,16 @@ import type { Proxy } from "./proxy.ts";
 
 const now = () => Date.now();
 
+// In-flight migrations we can abort. Cancel is a one-shot signal (a POST), not a
+// stream — so it's an AbortController per migration, not a socket.
+const aborters = new Map<string, AbortController>();
+export function cancelMigration(id: string): boolean {
+  const ac = aborters.get(id);
+  if (!ac) return false;
+  ac.abort();
+  return true;
+}
+
 async function reachable(url: string): Promise<boolean> {
   try { await fetch(url + "/vms/__ping__"); return true; } // any HTTP reply = up
   catch { return false; }
@@ -30,12 +40,17 @@ export async function runMigration(m: Migration, proxy: Proxy, fault?: string): 
     putMigration(m);
   };
 
+  const ac = new AbortController();
+  aborters.set(m.id, ac);
+  const ensureLive = () => { if (ac.signal.aborted) throw new Error("cancelled by user"); };
+
   let pauseStart = 0;
   try {
     // [0] PRECHECK — if this fails the source is never touched.
     set("precheck");
     if (m.from === m.to) throw new Error("source and destination are the same");
     if (!(await reachable(dst))) throw new Error(`destination ${m.to} unavailable`);
+    ensureLive();
 
     // [1-3] PAUSE + SNAPSHOT + COPY-DISK (one agent call pauses then snapshots).
     set("pausing");
@@ -45,6 +60,7 @@ export async function runMigration(m: Migration, proxy: Proxy, fault?: string): 
       `${src}/vms/${m.sandboxId}/snapshot`, { method: "POST" },
     );
     set("copying-disk", { bytesTotal: snap.bytes });
+    ensureLive();
 
     // Fault injection for the live rollback demo: the source is now paused +
     // snapshotted, so throwing here exercises the REAL rollback path (resume A,
@@ -52,11 +68,13 @@ export async function runMigration(m: Migration, proxy: Proxy, fault?: string): 
     if (fault === "restore") throw new Error("injected fault: destination restore failed (demo)");
 
     // [4-5] TRANSFER + RESTORE on destination. The dest pulls the snapshot from
-    // the SOURCE's agent over HTTP (works across hosts/regions).
+    // the SOURCE's agent over HTTP. Pass the abort signal so a cancel during the
+    // (long) transfer interrupts immediately instead of waiting it out.
     set("transferring");
     const restored = await jsonFetch<{ hostIp: string; bytes: number }>(
       `${dst}/vms/restore`, {
         method: "POST",
+        signal: ac.signal,
         body: JSON.stringify({
           sandboxId: m.sandboxId, sourceUrl: src,
           cpu: sandbox.cpu, memoryMb: sandbox.memoryMb,
@@ -64,6 +82,7 @@ export async function runMigration(m: Migration, proxy: Proxy, fault?: string): 
       },
     );
     set("restoring", { bytesTransferred: restored.bytes });
+    ensureLive();
 
     // [6] RESUME destination before health — a paused guest can't answer a probe.
     set("resuming");
@@ -94,9 +113,12 @@ export async function runMigration(m: Migration, proxy: Proxy, fault?: string): 
 
     set("done", { finishedAt: now(), pauseMs });
   } catch (err: any) {
+    const cancelled = ac.signal.aborted;
     await rollback(m, src, dst, pauseStart, proxy).catch(() => {});
-    const phase: MigrationPhase = pauseStart ? "rolled-back" : "failed";
-    set(phase, { error: String(err?.message ?? err), finishedAt: now() });
+    const phase: MigrationPhase = cancelled ? "cancelled" : pauseStart ? "rolled-back" : "failed";
+    set(phase, { error: cancelled ? "cancelled by user" : String(err?.message ?? err), finishedAt: now() });
+  } finally {
+    aborters.delete(m.id);
   }
 }
 

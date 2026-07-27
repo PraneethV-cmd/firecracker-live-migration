@@ -32,6 +32,7 @@ export const MIGRATION_PHASES = [
   "done",
   "failed",
   "rolled-back",
+  "cancelled",
 ] as const;
 export type MigrationPhase = (typeof MIGRATION_PHASES)[number];
 

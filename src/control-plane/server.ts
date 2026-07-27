@@ -12,7 +12,7 @@ import {
   listMigrations, existingMigration, claimMigration, type SandboxRecord,
 } from "./state.ts";
 import { Proxy } from "./proxy.ts";
-import { runMigration } from "./migration.ts";
+import { runMigration, cancelMigration } from "./migration.ts";
 import type { Migration } from "../shared/types.ts";
 
 const proxies = new Map<string, Proxy>(); // sandboxId -> its client-facing proxy
@@ -107,6 +107,10 @@ const routes: [string, RegExp, Handler][] = [
     return { status: 202, body: publicMigration(mig) };
   }],
 
+  ["POST", /^\/v1\/sandboxes\/([^/]+)\/migrations\/([^/]+)\/cancel$/, async (m) => {
+    const ok = cancelMigration(m[2]);
+    return { status: ok ? 202 : 409, body: { ok, note: ok ? "abort signalled" : "migration not in-flight" } };
+  }],
   ["GET", /^\/v1\/sandboxes\/([^/]+)\/migrations\/([^/]+)$/, async (m) => {
     const mig = getMigration(m[2]);
     if (!mig) return { status: 404, body: { error: "no such migration" } };
