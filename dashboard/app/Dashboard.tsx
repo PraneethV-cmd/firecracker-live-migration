@@ -61,6 +61,9 @@ export default function Dashboard({
   const [mig, setMig] = useState<Mig | null>(null);
   const [history, setHistory] = useState<Mig[]>([]);
   const [busy, setBusy] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [diskMarker, setDiskMarker] = useState<string | null>(null);
+  const [diskInput, setDiskInput] = useState("");
   const region = useRef(initial[0]?.region ?? "");
   const logEnd = useRef<HTMLDivElement>(null);
 
@@ -191,6 +194,7 @@ export default function Dashboard({
               text: `migrated ${from} → ${dest} · pause ${cur.pauseMs}ms · ${(cur.bytesTransferred / 1e6).toFixed(0)} MB moved`,
             },
           ]);
+          readMarker(sandbox.id); // prove the writable disk came along
         } else {
           setLog((p) => [
             ...p,
@@ -206,6 +210,36 @@ export default function Dashboard({
     }, 400);
   }
 
+  // Writable-disk proof: write a value to a file in the guest, read it back.
+  // It survives migration (disk moves with the VM) and vanishes on reset.
+  async function readMarker(id = sandbox?.id) {
+    if (!id) return;
+    try {
+      const r = await post(`/v1/sandboxes/${id}/commands`, { command: "cat /root/fc-marker 2>/dev/null", background: false });
+      setDiskMarker(((r?.stdout ?? "") as string).trim() || null);
+    } catch { /* ignore */ }
+  }
+  async function writeMarker() {
+    if (!sandbox || !diskInput) return;
+    setBusy(true);
+    try {
+      await fetch(`${apiBase}/v1/sandboxes/${sandbox.id}/files`, {
+        method: "PUT", headers: J, body: JSON.stringify({ path: "/root/fc-marker", content: diskInput }),
+      });
+      await readMarker();
+    } finally { setBusy(false); }
+  }
+  async function pauseResume() {
+    if (!sandbox) return;
+    setBusy(true);
+    try {
+      await post(`/v1/sandboxes/${sandbox.id}/${paused ? "resume" : "pause"}`, {});
+      setPaused(!paused);
+    } finally { setBusy(false); }
+  }
+
+  useEffect(() => { readMarker(); }, [sandbox?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function reset() {
     if (!sandbox) return;
     setBusy(true);
@@ -214,7 +248,8 @@ export default function Dashboard({
       const s: Sandbox = await post(`/v1/sandboxes/${sandbox.id}/reset`, {});
       region.current = s.region;
       setSandbox(s);
-      setLog((p) => [...p, { kind: "mark", ok: false, text: "reset — cold boot: new boot_id, new pid, counter back to 0" }]);
+      setLog((p) => [...p, { kind: "mark", ok: false, text: "reset — cold boot: new boot_id, counter back to 0, disk wiped" }]);
+      readMarker(s.id); // fresh rootfs — marker is gone
     } catch (e: any) {
       setLog((p) => [...p, { kind: "mark", ok: false, text: `reset failed: ${e?.message ?? e}` }]);
     } finally {
@@ -319,9 +354,17 @@ export default function Dashboard({
             </button>
             <button
               className="ghost"
+              onClick={pauseResume}
+              disabled={busy || migrating}
+              title="Freeze / unfreeze the VM — the counter stops and continues; boot_id and pid unchanged."
+            >
+              {paused ? "Resume" : "Pause"}
+            </button>
+            <button
+              className="ghost"
               onClick={reset}
               disabled={busy}
-              title="Cold-boot a fresh VM in place — boot_id, pid and counter all reset. The opposite of migration."
+              title="Cold-boot a fresh VM in place — boot_id and counter reset, disk wiped. The opposite of migration."
             >
               Reset (cold boot)
             </button>
@@ -339,6 +382,26 @@ export default function Dashboard({
           </>
         )}
       </section>
+
+      {sandbox && (
+        <section className="disk card">
+          <div className="log-head">
+            Writable disk <span className="loc">survives migration · wiped by reset</span>
+          </div>
+          <div className="disk-row">
+            <input
+              value={diskInput}
+              onChange={(e) => setDiskInput(e.target.value)}
+              placeholder="value to write to /root/fc-marker in the guest"
+            />
+            <button onClick={writeMarker} disabled={busy || !diskInput}>Write to disk</button>
+            <button className="ghost" onClick={() => readMarker()} disabled={busy}>Re-read</button>
+          </div>
+          <div className="disk-now">
+            on disk now: <code>{diskMarker ?? "(empty)"}</code>
+          </div>
+        </section>
+      )}
 
       <section className="log card">
         <div className="log-head">

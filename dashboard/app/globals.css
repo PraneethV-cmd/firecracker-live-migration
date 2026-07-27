@@ -45,6 +45,14 @@ header h2 { margin-bottom: .25rem; }
 .mark.ok { background: color-mix(in srgb, var(--primary) 15%, transparent); color: var(--primary); }
 .mark.bad { background: rgba(220, 38, 38, .14); color: #b91c1c; }
 
+/* writable-disk proof */
+.disk { padding: 1rem; margin-bottom: 1rem; }
+.disk-row { display: flex; gap: .5rem; margin: .5rem 0; flex-wrap: wrap; }
+.disk-row input { flex: 1; min-width: 200px; margin: 0; }
+.disk-row button { width: auto; margin: 0; }
+.disk-now { font-family: ui-monospace, monospace; font-size: .82rem; }
+.disk-now code { background: color-mix(in srgb, var(--foreground) 8%, transparent); padding: .1rem .4rem; border-radius: 4px; }
+
 /* migration history */
 .hist { width: 100%; font-size: .8rem; border-collapse: collapse; margin: 0; }
 .hist th { text-align: left; color: color-mix(in srgb, var(--foreground) 55%, transparent); font-weight: 500; padding: .3rem .5rem; }

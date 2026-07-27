@@ -87,6 +87,20 @@ const routes: [string, RegExp, Handler][] = [
     return { body: { guestPort, proxyPort } };
   }],
 
+  // pause / resume the running VM (the primitive migration is built on).
+  ["POST", /^\/v1\/sandboxes\/([^/]+)\/pause$/, async (m) => {
+    const s = mustSandbox(m[1]);
+    await jsonFetch(`${WORKERS[s.region].url}/vms/${s.id}/pause`, { method: "POST" });
+    s.state = "paused";
+    return { body: publicSandbox(s) };
+  }],
+  ["POST", /^\/v1\/sandboxes\/([^/]+)\/resume$/, async (m) => {
+    const s = mustSandbox(m[1]);
+    await jsonFetch(`${WORKERS[s.region].url}/vms/${s.id}/resume`, { method: "POST" });
+    s.state = "running";
+    return { body: publicSandbox(s) };
+  }],
+
   // reset: destroy the VM and cold-boot a fresh one in place. New Firecracker
   // process => new boot_id + new pid, and the rootfs is re-cloned so the counter
   // starts at 0. The opposite of migration — proves restart != migrate.
