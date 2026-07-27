@@ -65,7 +65,7 @@ export default function Dashboard({
   const [diskMarker, setDiskMarker] = useState<string | null>(null);
   const [diskInput, setDiskInput] = useState("");
   const region = useRef(initial[0]?.region ?? "");
-  const logEnd = useRef<HTMLDivElement>(null);
+  const linesRef = useRef<HTMLDivElement>(null);
 
   // Retry: if there's no VM yet (or the control plane wasn't reachable at load),
   // poll until one appears. Fixes the "loaded before the tunnel was up" race.
@@ -105,7 +105,10 @@ export default function Dashboard({
   }, [sandbox?.id, apiBase]);
 
   useEffect(() => {
-    logEnd.current?.scrollIntoView({ behavior: "smooth" });
+    // Scroll only WITHIN the log box (not the page) so new events don't push
+    // the whole page down.
+    const el = linesRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
   }, [log.length]);
 
   // Migration history (poll lightly so CLI-triggered migrations show up too).
@@ -407,7 +410,7 @@ export default function Dashboard({
         <div className="log-head">
           Event log <span className="loc">before / after migration</span>
         </div>
-        <div className="lines">
+        <div className="lines" ref={linesRef}>
           {log.length === 0 && <div className="loc">waiting for events…</div>}
           {log.map((it, i) =>
             it.kind === "mark" ? (
@@ -421,7 +424,6 @@ export default function Dashboard({
               </div>
             ),
           )}
-          <div ref={logEnd} />
         </div>
       </section>
 
