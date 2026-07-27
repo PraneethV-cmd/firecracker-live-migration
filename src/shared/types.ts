@@ -47,4 +47,5 @@ export interface Migration {
   finishedAt?: number;
   pauseMs?: number; // measured VM pause (pausing -> resumed)
   error?: string;
+  timings: { phase: MigrationPhase; ms: number }[]; // how long each phase took
 }

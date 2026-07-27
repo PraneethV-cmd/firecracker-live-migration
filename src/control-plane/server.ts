@@ -9,7 +9,7 @@ import { str, num, bool, HttpError, statusOf } from "../shared/validate.ts";
 import { WORKERS, CONTROL_PORT, PROXY_PORT_BASE, SPAWN_AGENTS } from "./config.ts";
 import {
   newId, putSandbox, getSandbox, listSandboxes, putMigration, getMigration,
-  existingMigration, claimMigration, type SandboxRecord,
+  listMigrations, existingMigration, claimMigration, type SandboxRecord,
 } from "./state.ts";
 import { Proxy } from "./proxy.ts";
 import { runMigration } from "./migration.ts";
@@ -97,7 +97,7 @@ const routes: [string, RegExp, Handler][] = [
 
     const mig: Migration = {
       id: newId("mig"), sandboxId: s.id, from: s.region, to: dest,
-      phase: "precheck", bytesTransferred: 0, bytesTotal: 0, startedAt: Date.now(),
+      phase: "precheck", bytesTransferred: 0, bytesTotal: 0, startedAt: Date.now(), timings: [],
     };
     putMigration(mig);
     claimMigration(s.id, dest, mig.id);
@@ -112,6 +112,7 @@ const routes: [string, RegExp, Handler][] = [
     return { body: publicMigration(mig) };
   }],
 
+  ["GET", /^\/v1\/migrations$/, async () => ({ body: listMigrations().map(publicMigration) })],
   ["GET", /^\/v1\/sandboxes$/, async () => ({ body: listSandboxes().map(publicSandbox) })],
   ["GET", /^\/v1\/sandboxes\/([^/]+)$/, async (m) => ({ body: publicSandbox(mustSandbox(m[1])) })],
 ];

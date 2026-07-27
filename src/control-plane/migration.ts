@@ -18,7 +18,14 @@ export async function runMigration(m: Migration, proxy: Proxy): Promise<void> {
   const sandbox = getSandbox(m.sandboxId)!;
   const src = WORKERS[m.from].url;
   const dst = WORKERS[m.to].url;
+  let phaseStart = now();
   const set = (phase: MigrationPhase, patch: Partial<Migration> = {}) => {
+    // Record how long the phase we're LEAVING took — the per-phase breakdown
+    // the dashboard shows (e.g. "transfer dominates the pause").
+    if (phase !== m.phase) {
+      m.timings.push({ phase: m.phase, ms: now() - phaseStart });
+      phaseStart = now();
+    }
     Object.assign(m, { phase }, patch);
     putMigration(m);
   };

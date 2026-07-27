@@ -27,6 +27,7 @@ export function putMigration(m: Migration) {
   return m;
 }
 export const getMigration = (id: string) => migrations.get(id);
+export const listMigrations = () => [...migrations.values()].sort((a, b) => b.startedAt - a.startedAt);
 
 export function migrationKey(sandboxId: string, dest: string) {
   return `${sandboxId}->${dest}`;

@@ -31,7 +31,7 @@ function seed(id: string): SandboxRecord {
 }
 const mkMig = (id: string, sandboxId: string): Migration => ({
   id, sandboxId, from: "worker-a", to: "worker-b", phase: "precheck",
-  bytesTransferred: 0, bytesTotal: 0, startedAt: 0,
+  bytesTransferred: 0, bytesTotal: 0, startedAt: 0, timings: [],
 });
 const fakeProxy = () => {
   const targets: string[] = [];

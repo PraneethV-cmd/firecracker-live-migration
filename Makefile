@@ -23,8 +23,12 @@ local-up:           ## start proxy + control-plane + worker-a + worker-b
 demo:               ## run the connected-server migration demonstration
 	node --import tsx demo/demo.ts
 
-test:               ## reliability tests: dest-down, transfer-cut, repeat, A->B->A
-	node --test --import tsx test/*.test.ts
+test:               ## unit tests (run anywhere, no KVM)
+	node --test --import tsx test/logic.test.ts test/migration.test.ts
+
+test-live:          ## LIVE reliability tests against a running `make local-up` stack.
+	            ## Kills worker-b at the end — rerun local-up afterwards.
+	node --test --import tsx test/live.test.ts
 
 stop:               ## stop workers/control-plane started by local-up
 	- pkill -f "src/control-plane/server.ts" || true

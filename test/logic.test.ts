@@ -10,7 +10,7 @@ import type { Migration } from "../src/shared/types.ts";
 
 const mk = (id: string, phase: Migration["phase"]): Migration => ({
   id, sandboxId: "sbx1", from: "worker-a", to: "worker-b",
-  phase, bytesTransferred: 0, bytesTotal: 0, startedAt: 0,
+  phase, bytesTransferred: 0, bytesTotal: 0, startedAt: 0, timings: [],
 });
 
 test("in-flight migration is reused (idempotency)", () => {

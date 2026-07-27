@@ -30,6 +30,11 @@ interface Mig {
   bytesTotal: number;
   pauseMs?: number;
   error?: string;
+  from?: string;
+  to?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  timings?: { phase: string; ms: number }[];
 }
 type LogItem =
   | { kind: "event"; ev: Ev; region: string }
@@ -54,6 +59,7 @@ export default function Dashboard({
   const [events, setEvents] = useState<Ev[]>([]);
   const [log, setLog] = useState<LogItem[]>([]);
   const [mig, setMig] = useState<Mig | null>(null);
+  const [history, setHistory] = useState<Mig[]>([]);
   const [busy, setBusy] = useState(false);
   const region = useRef(initial[0]?.region ?? "");
   const logEnd = useRef<HTMLDivElement>(null);
@@ -98,6 +104,14 @@ export default function Dashboard({
   useEffect(() => {
     logEnd.current?.scrollIntoView({ behavior: "smooth" });
   }, [log.length]);
+
+  // Migration history (poll lightly so CLI-triggered migrations show up too).
+  useEffect(() => {
+    const load = () => get("/v1/migrations").then(setHistory).catch(() => {});
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, []);
 
   async function provision() {
     setBusy(true);
@@ -268,6 +282,36 @@ export default function Dashboard({
           <div ref={logEnd} />
         </div>
       </section>
+
+      {history.length > 0 && (
+        <section className="log card">
+          <div className="log-head">
+            Migration history <span className="loc">per-phase timing shows where the time goes</span>
+          </div>
+          <table className="hist">
+            <thead>
+              <tr><th>route</th><th>result</th><th>pause</th><th>moved</th><th>total</th><th>phases</th></tr>
+            </thead>
+            <tbody>
+              {history.map((h) => (
+                <tr key={h.id}>
+                  <td>{h.from} → {h.to}</td>
+                  <td><span className={`res ${h.phase}`}>{h.phase}</span></td>
+                  <td>{h.pauseMs != null ? `${(h.pauseMs / 1000).toFixed(1)}s` : "—"}</td>
+                  <td>{h.bytesTransferred ? `${(h.bytesTransferred / 1e6).toFixed(0)} MB` : "—"}</td>
+                  <td>{h.finishedAt && h.startedAt ? `${((h.finishedAt - h.startedAt) / 1000).toFixed(1)}s` : "—"}</td>
+                  <td className="phases">
+                    {(h.timings ?? []).filter((t) => t.ms >= 50).map((t) => (
+                      <span key={t.phase} className="chip">{t.phase} {(t.ms / 1000).toFixed(1)}s</span>
+                    ))}
+                    {h.error && <span className="chip err">{h.error}</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
 
       <footer className="loc">control plane: {apiBase}</footer>
     </main>
