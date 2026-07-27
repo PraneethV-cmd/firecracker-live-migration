@@ -92,6 +92,7 @@ const routes: [string, RegExp, Handler][] = [
     const s = mustSandbox(m[1]);
     const dest = str(b, "destination");
     if (!WORKERS[dest]) throw new HttpError(400, `unknown destination ${dest}`);
+    const fault = typeof b.fault === "string" ? b.fault : undefined; // demo fault injection
     const existing = existingMigration(s.id, dest);
     if (existing) return { body: publicMigration(existing) }; // idempotency
 
@@ -102,7 +103,7 @@ const routes: [string, RegExp, Handler][] = [
     putMigration(mig);
     claimMigration(s.id, dest, mig.id);
     const proxy = proxies.get(s.id) ?? new Proxy(0); // stub if nothing exposed
-    void runMigration(mig, proxy); // async; client polls progress
+    void runMigration(mig, proxy, fault); // async; client polls progress
     return { status: 202, body: publicMigration(mig) };
   }],
 

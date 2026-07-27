@@ -14,7 +14,7 @@ async function reachable(url: string): Promise<boolean> {
   catch { return false; }
 }
 
-export async function runMigration(m: Migration, proxy: Proxy): Promise<void> {
+export async function runMigration(m: Migration, proxy: Proxy, fault?: string): Promise<void> {
   const sandbox = getSandbox(m.sandboxId)!;
   const src = WORKERS[m.from].url;
   const dst = WORKERS[m.to].url;
@@ -45,6 +45,11 @@ export async function runMigration(m: Migration, proxy: Proxy): Promise<void> {
       `${src}/vms/${m.sandboxId}/snapshot`, { method: "POST" },
     );
     set("copying-disk", { bytesTotal: snap.bytes });
+
+    // Fault injection for the live rollback demo: the source is now paused +
+    // snapshotted, so throwing here exercises the REAL rollback path (resume A,
+    // clean up B). Not simulated — the actual failure handling runs.
+    if (fault === "restore") throw new Error("injected fault: destination restore failed (demo)");
 
     // [4-5] TRANSFER + RESTORE on destination. The dest pulls the snapshot from
     // the SOURCE's agent over HTTP (works across hosts/regions).

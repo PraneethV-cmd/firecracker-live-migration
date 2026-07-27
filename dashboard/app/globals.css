@@ -26,9 +26,10 @@ header h2 { margin-bottom: .25rem; }
 .tile { display: flex; flex-direction: column; gap: .2rem; padding: .9rem 1rem; }
 .tile .v { font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
 
-.controls { display: flex; align-items: center; gap: 1rem; margin: 1.25rem 0; }
+.controls { display: flex; align-items: center; gap: .75rem; margin: 1.25rem 0; flex-wrap: wrap; }
 .controls button { width: auto; }
-.controls progress { flex: 1; }
+.controls button.danger { background: transparent; color: #b91c1c; border: 1px solid #b91c1c; }
+.controls progress { flex: 1; min-width: 120px; }
 
 /* event log */
 .log { padding: 1rem; }

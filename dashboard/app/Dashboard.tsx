@@ -135,7 +135,7 @@ export default function Dashboard({
     }
   }
 
-  async function migrate() {
+  async function migrate(fault?: string) {
     if (!sandbox) return;
     const from = sandbox.region,
       dest = other(from);
@@ -143,7 +143,7 @@ export default function Dashboard({
     setMig({ id: "", phase: "starting", bytesTransferred: 0, bytesTotal: 0 });
     let started: Mig;
     try {
-      started = await post(`/v1/sandboxes/${sandbox.id}/migrations`, { destination: dest });
+      started = await post(`/v1/sandboxes/${sandbox.id}/migrations`, { destination: dest, fault });
     } catch (e: any) {
       setLog((p) => [...p, { kind: "mark", ok: false, text: `migrate failed to start: ${e?.message ?? e}` }]);
       setMig(null);
@@ -247,11 +247,17 @@ export default function Dashboard({
             {busy ? "Provisioning…" : "Provision VM on worker-a"}
           </button>
         ) : (
-          <button onClick={migrate} disabled={busy}>
-            {migrating
-              ? `Migrating… (${mig!.phase})`
-              : `Migrate to ${other(sandbox.region)}`}
-          </button>
+          <>
+            <button onClick={() => migrate()} disabled={busy}>
+              {migrating
+                ? `Migrating… (${mig!.phase})`
+                : `Migrate to ${other(sandbox.region)}`}
+            </button>
+            <button className="danger" onClick={() => migrate("restore")} disabled={busy}
+              title="Pauses + snapshots the source, then forces the destination to fail — the real rollback path runs and the VM stays put.">
+              💥 Demo failure &amp; rollback
+            </button>
+          </>
         )}
         {migrating && (
           <progress
