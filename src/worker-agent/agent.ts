@@ -11,7 +11,7 @@ import { sleep } from "../shared/http.ts";
 import { HttpError, statusOf } from "../shared/validate.ts";
 import { setupVmNet, teardownVmNet } from "./net.ts";
 import { bootVm, restoreVm, pauseVm, resumeVm, createSnapshot } from "./firecracker.ts";
-import { cloneRootfs, vmDir, snapshotDir, dirSize, rmVmDir } from "./disk.ts";
+import { cloneRootfs, diskPath, vmDir, snapshotDir, dirSize, rmVmDir } from "./disk.ts";
 
 const NAME = process.env.AGENT_NAME ?? "worker";
 const PORT = Number(process.env.AGENT_PORT ?? 7001);
@@ -80,7 +80,7 @@ function tcpProbe(host: string, port: number, timeout = 800): Promise<boolean> {
 async function createVm(id: string, cpu: number, memMb: number): Promise<Vm> {
   const slot = nextSlot++;
   const netcfg = await setupVmNet(slot);
-  const rootfs = cloneRootfs(BASE, id);
+  const rootfs = cloneRootfs(id);
   const sock = sockPath(id);
   const child = await bootVm({ slot, sock, id, rootfsPath: rootfs, vcpus: cpu, memMb, logPath: logPath(id) });
   const vm: Vm = { id, slot, sock, child, cpu, memMb, hostIp: netcfg.hostIp, socats: [] };
@@ -128,9 +128,8 @@ const routes: [string, RegExp, Handler][] = [
     await pauseVm(vm.sock);
     const dir = snapshotDir(BASE, vm.id);
     await createSnapshot(vm.sock, dir);
-    // Copy only the rootfs (not the whole vmDir — it holds the live fc.sock).
-    fs.copyFileSync(path.join(vmDir(BASE, vm.id), "rootfs.ext4"), path.join(dir, "rootfs.ext4"));
-    return { snapshotDir: dir, bytes: dirSize(dir) };
+    // rootfs lives at its own stable path (served on demand); report its size too.
+    return { bytes: dirSize(dir) + fs.statSync(diskPath(vm.id)).size };
   }],
   ["POST", /^\/vms\/restore$/, async (_m, b) => {
     const { sandboxId, sourceUrl, cpu, memoryMb } = b;
@@ -139,14 +138,19 @@ const routes: [string, RegExp, Handler][] = [
     const netcfg = await setupVmNet(slot);
     const snapDir = path.join(vmDir(BASE, sandboxId), "snapshot");
     fs.mkdirSync(snapDir, { recursive: true });
-    // The transfer: pull the snapshot files from the source worker over HTTP.
+    // The transfer: pull vmstate + memfile into our snapshot dir, and the rootfs
+    // to its stable path (the path baked into the snapshot). Atomic rename so an
+    // in-place source disk (single-host) keeps its own inode.
     let bytes = 0;
-    for (const name of SNAP_FILES) {
+    for (const name of ["vmstate", "memfile"]) {
       bytes += await downloadFile(`${sourceUrl}/vms/${sandboxId}/snapshot-file?name=${name}`, path.join(snapDir, name));
     }
-    const restoredRootfs = path.join(snapDir, "rootfs.ext4");
+    const disk = diskPath(sandboxId);
+    fs.mkdirSync(path.dirname(disk), { recursive: true });
+    bytes += await downloadFile(`${sourceUrl}/vms/${sandboxId}/snapshot-file?name=rootfs.ext4`, `${disk}.tmp`);
+    fs.renameSync(`${disk}.tmp`, disk);
     const child = await restoreVm(
-      { slot, sock: sockPath(sandboxId), id: sandboxId, rootfsPath: restoredRootfs, vcpus: cpu, memMb: memoryMb, logPath: logPath(sandboxId) },
+      { slot, sock: sockPath(sandboxId), id: sandboxId, rootfsPath: disk, vcpus: cpu, memMb: memoryMb, logPath: logPath(sandboxId) },
       snapDir,
     );
     vms.set(sandboxId, { id: sandboxId, slot, sock: sockPath(sandboxId), child, cpu, memMb: memoryMb, hostIp: netcfg.hostIp, socats: [] });
@@ -174,7 +178,7 @@ function serveSnapshotFile(url: string, res: http.ServerResponse) {
   const id = pathPart.split("/")[2];
   const name = new URLSearchParams(query ?? "").get("name") ?? "";
   if (!SAFE_ID.test(id) || !SNAP_FILES.includes(name)) { res.writeHead(400); return res.end(); }
-  const p = path.join(snapshotDir(BASE, id), name);
+  const p = name === "rootfs.ext4" ? diskPath(id) : path.join(snapshotDir(BASE, id), name);
   if (!fs.existsSync(p)) { res.writeHead(404); return res.end(); }
   res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(fs.statSync(p).size) });
   fs.createReadStream(p).pipe(res);

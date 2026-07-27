@@ -20,6 +20,7 @@ async function patch(sock: string, p: string, body: unknown) {
 }
 
 function spawnFc(slot: number, sock: string, id: string, logPath: string): ChildProcess {
+  fs.mkdirSync(path.dirname(logPath), { recursive: true }); // ensure the VM's work dir exists
   if (fs.existsSync(sock)) fs.rmSync(sock);
   const { cmd, args } = inNetns(slot, [FC_BIN, "--api-sock", sock, "--id", id]);
   const log = fs.openSync(logPath, "a");

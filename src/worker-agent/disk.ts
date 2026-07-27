@@ -4,16 +4,23 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOTFS_TEMPLATE = path.resolve("assets/rootfs.ext4");
+const DISKS = path.resolve("run", "disks");
 
 export function vmDir(base: string, id: string): string {
   return path.join(base, "vms", id);
 }
 
+// Rootfs path is worker-INDEPENDENT and identical on every host: Firecracker
+// embeds this absolute path in the snapshot, so the destination must reopen the
+// disk at the exact same path.
+export function diskPath(id: string): string {
+  return path.join(DISKS, `${id}.ext4`);
+}
+
 // New VM: give it a private writable copy of the template rootfs.
-export function cloneRootfs(base: string, id: string): string {
-  const dir = vmDir(base, id);
-  fs.mkdirSync(dir, { recursive: true });
-  const dest = path.join(dir, "rootfs.ext4");
+export function cloneRootfs(id: string): string {
+  fs.mkdirSync(DISKS, { recursive: true });
+  const dest = diskPath(id);
   fs.copyFileSync(ROOTFS_TEMPLATE, dest);
   return dest;
 }
