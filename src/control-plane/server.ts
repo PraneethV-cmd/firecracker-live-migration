@@ -2,12 +2,13 @@
 // the client-facing proxies. Migrations are driven here; the worker agents do
 // the Firecracker work.
 import http from "node:http";
+import net from "node:net";
 import { spawn } from "node:child_process";
-import { jsonFetch } from "../shared/http.ts";
+import { jsonFetch, sleep } from "../shared/http.ts";
 import { str, num, bool, HttpError, statusOf } from "../shared/validate.ts";
 import { WORKERS, CONTROL_PORT, PROXY_PORT_BASE, SPAWN_AGENTS } from "./config.ts";
 import {
-  newId, putSandbox, getSandbox, putMigration, getMigration,
+  newId, putSandbox, getSandbox, listSandboxes, putMigration, getMigration,
   existingMigration, claimMigration, type SandboxRecord,
 } from "./state.ts";
 import { Proxy } from "./proxy.ts";
@@ -111,6 +112,7 @@ const routes: [string, RegExp, Handler][] = [
     return { body: publicMigration(mig) };
   }],
 
+  ["GET", /^\/v1\/sandboxes$/, async () => ({ body: listSandboxes().map(publicSandbox) })],
   ["GET", /^\/v1\/sandboxes\/([^/]+)$/, async (m) => ({ body: publicSandbox(mustSandbox(m[1])) })],
 ];
 
@@ -124,7 +126,51 @@ const publicSandbox = (s: SandboxRecord) => ({
 });
 const publicMigration = (m: Migration) => ({ ...m });
 
+// Browser-facing live stream: the server taps the VM's current published address
+// and re-emits each JSON line as an SSE event, reconnecting across cutover (a
+// browser can't read the raw TCP proxy). This is what powers the dashboard's log.
+function sseEvents(id: string, res: http.ServerResponse) {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", "connection": "keep-alive" });
+  let closed = false;
+  res.on("close", () => { closed = true; });
+  (async () => {
+    while (!closed) {
+      const s = getSandbox(id);
+      if (!s?.pubHost || !s?.pubPort) { await sleep(500); continue; }
+      const host = s.pubHost, port = s.pubPort;
+      const up = net.connect(port, host);
+      up.on("error", () => {});
+      let buf = "";
+      up.on("data", (d) => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 1);
+          if (line.trim() && !closed) res.write(`data: ${line}\n\n`);
+        }
+      });
+      // If the VM moves (pubHost/pubPort change at cutover), drop this upstream so
+      // we reconnect to the new node — a SIGKILL'd source sends no FIN.
+      const watch = setInterval(() => {
+        const cur = getSandbox(id);
+        if (!cur || cur.pubHost !== host || cur.pubPort !== port) up.destroy();
+      }, 500);
+      await new Promise<void>((r) => { up.on("close", () => r()); up.on("error", () => r()); });
+      clearInterval(watch);
+      if (!closed) await sleep(300);
+    }
+  })();
+}
+
 http.createServer((req, res) => {
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-allow-headers", "content-type");
+  res.setHeader("access-control-allow-methods", "GET,POST,PUT,DELETE,OPTIONS");
+  if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
+
+  const sse = (req.url ?? "").match(/^\/v1\/sandboxes\/([^/?]+)\/events/);
+  if (req.method === "GET" && sse) return sseEvents(sse[1], res);
+
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", async () => {

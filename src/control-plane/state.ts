@@ -20,6 +20,7 @@ export const newId = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`
 
 export const putSandbox = (s: SandboxRecord) => sandboxes.set(s.id, s);
 export const getSandbox = (id: string) => sandboxes.get(id);
+export const listSandboxes = () => [...sandboxes.values()];
 
 export function putMigration(m: Migration) {
   migrations.set(m.id, m);
