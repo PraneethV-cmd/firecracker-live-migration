@@ -10,13 +10,44 @@ const NODES: Record<string, { label: string; loc: string }> = {
 const other = (r: string) => (r === "worker-a" ? "worker-b" : "worker-a");
 const terminal = (p: string) => ["done", "failed", "rolled-back"].includes(p);
 
-interface Ev { boot_id: string; pid: number; counter: number; time: string }
-interface Sandbox { id: string; region: string; cpu: number; memoryMb: number; ports: { proxyPort: number }[] }
-interface Mig { id: string; phase: string; bytesTransferred: number; bytesTotal: number; pauseMs?: number; error?: string }
-type LogItem = { kind: "event"; ev: Ev; region: string } | { kind: "mark"; text: string; ok: boolean };
+interface Ev {
+  boot_id: string;
+  pid: number;
+  counter: number;
+  time: string;
+}
+interface Sandbox {
+  id: string;
+  region: string;
+  cpu: number;
+  memoryMb: number;
+  ports: { proxyPort: number }[];
+}
+interface Mig {
+  id: string;
+  phase: string;
+  bytesTransferred: number;
+  bytesTotal: number;
+  pauseMs?: number;
+  error?: string;
+}
+type LogItem =
+  | { kind: "event"; ev: Ev; region: string }
+  | { kind: "mark"; text: string; ok: boolean };
 
-export default function Dashboard({ apiBase, initial }: { apiBase: string; initial: Sandbox[] }) {
-  const post = (p: string, b: unknown) => fetch(`${apiBase}${p}`, { method: "POST", headers: J, body: JSON.stringify(b) }).then((r) => r.json());
+export default function Dashboard({
+  apiBase,
+  initial,
+}: {
+  apiBase: string;
+  initial: Sandbox[];
+}) {
+  const post = (p: string, b: unknown) =>
+    fetch(`${apiBase}${p}`, {
+      method: "POST",
+      headers: J,
+      body: JSON.stringify(b),
+    }).then((r) => r.json());
   const get = (p: string) => fetch(`${apiBase}${p}`).then((r) => r.json());
 
   const [sandbox, setSandbox] = useState<Sandbox | null>(initial[0] ?? null);
@@ -34,8 +65,13 @@ export default function Dashboard({ apiBase, initial }: { apiBase: string; initi
     const t = setInterval(async () => {
       try {
         const l = await get("/v1/sandboxes");
-        if (l?.length) { region.current = l[0].region; setSandbox(l[0]); }
-      } catch { /* keep retrying */ }
+        if (l?.length) {
+          region.current = l[0].region;
+          setSandbox(l[0]);
+        }
+      } catch {
+        /* keep retrying */
+      }
     }, 3000);
     return () => clearInterval(t);
   }, [sandbox]);
@@ -48,46 +84,81 @@ export default function Dashboard({ apiBase, initial }: { apiBase: string; initi
       try {
         const ev: Ev = JSON.parse(e.data);
         setEvents((p) => [...p.slice(-120), ev]);
-        setLog((p) => [...p.slice(-300), { kind: "event", ev, region: region.current }]);
-      } catch { /* partial line */ }
+        setLog((p) => [
+          ...p.slice(-300),
+          { kind: "event", ev, region: region.current },
+        ]);
+      } catch {
+        /* partial line */
+      }
     };
     return () => es.close();
   }, [sandbox?.id, apiBase]);
 
-  useEffect(() => { logEnd.current?.scrollIntoView({ behavior: "smooth" }); }, [log.length]);
+  useEffect(() => {
+    logEnd.current?.scrollIntoView({ behavior: "smooth" });
+  }, [log.length]);
 
   async function provision() {
     setBusy(true);
     try {
-      const s: Sandbox = await post("/v1/sandboxes", { region: "worker-a", cpu: 2, memoryMb: 512 });
-      await post(`/v1/sandboxes/${s.id}/commands`, { command: "python3 /opt/guest/server.py", background: true });
+      const s: Sandbox = await post("/v1/sandboxes", {
+        region: "worker-a",
+        cpu: 2,
+        memoryMb: 512,
+      });
+      await post(`/v1/sandboxes/${s.id}/commands`, {
+        command: "python3 /opt/guest/server.py",
+        background: true,
+      });
       await post(`/v1/sandboxes/${s.id}/ports`, { guestPort: 8080 });
       region.current = s.region;
       setSandbox(s);
-    } finally { setBusy(false); }
+    } catch (e: any) {
+      setLog((p) => [...p, { kind: "mark", ok: false, text: `provision failed: ${e?.message ?? e}` }]);
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function migrate() {
     if (!sandbox) return;
-    const from = sandbox.region, dest = other(from);
+    const from = sandbox.region,
+      dest = other(from);
     setBusy(true);
     setMig({ id: "", phase: "starting", bytesTransferred: 0, bytesTotal: 0 });
-    const started: Mig = await post(`/v1/sandboxes/${sandbox.id}/migrations`, { destination: dest });
+    let started: Mig;
+    try {
+      started = await post(`/v1/sandboxes/${sandbox.id}/migrations`, { destination: dest });
+    } catch (e: any) {
+      setLog((p) => [...p, { kind: "mark", ok: false, text: `migrate failed to start: ${e?.message ?? e}` }]);
+      setMig(null);
+      setBusy(false);
+      return;
+    }
     const timer = setInterval(async () => {
-      const cur: Mig = await get(`/v1/sandboxes/${sandbox.id}/migrations/${started.id}`);
+      let cur: Mig;
+      try {
+        cur = await get(`/v1/sandboxes/${sandbox.id}/migrations/${started.id}`);
+      } catch {
+        return; // transient poll error — keep polling, don't crash
+      }
       setMig(cur);
       if (terminal(cur.phase)) {
         clearInterval(timer);
         if (cur.phase === "done") {
           region.current = dest;
           setSandbox((s) => (s ? { ...s, region: dest } : s));
-          setLog((p) => [...p, { kind: "mark", ok: true, text: `migrated ${from} → ${dest} · pause ${cur.pauseMs}ms · ${(cur.bytesTransferred / 1e6).toFixed(0)} MB moved` }]);
+          setLog((p) => [
+            ...p,
+            { kind: "mark", ok: true, text: `migrated ${from} → ${dest} · pause ${cur.pauseMs}ms · ${(cur.bytesTransferred / 1e6).toFixed(0)} MB moved` },
+          ]);
         } else {
           setLog((p) => [...p, { kind: "mark", ok: false, text: `migration ${cur.phase}: ${cur.error ?? ""}` }]);
         }
         setBusy(false);
       }
-    }, 300);
+    }, 400);
   }
 
   const latest = events[events.length - 1];
@@ -96,13 +167,19 @@ export default function Dashboard({ apiBase, initial }: { apiBase: string; initi
   return (
     <main className="wrap">
       <header>
-        <h2>🔥 Firecracker Live Migration</h2>
-        <p className="sub">A running microVM moving between regions — same process, continuous stream.</p>
+        <h2>Firecracker Live Migration</h2>
+        <p className="sub">
+          A running microVM moving between regions — same process, continuous
+          stream.
+        </p>
       </header>
 
       <section className="nodes">
         {Object.entries(NODES).map(([key, n]) => (
-          <div key={key} className={`node ${sandbox?.region === key ? "active" : ""}`}>
+          <div
+            key={key}
+            className={`node ${sandbox?.region === key ? "active" : ""}`}
+          >
             <span className="dot" />
             <div>
               <strong>{n.label}</strong>
@@ -114,30 +191,73 @@ export default function Dashboard({ apiBase, initial }: { apiBase: string; initi
       </section>
 
       <section className="tiles">
-        <Tile label="counter" value={latest ? latest.counter : "—"} hint="in-memory, +1/s" />
-        <Tile label="pid" value={latest ? latest.pid : "—"} hint="same = same process" />
-        <Tile label="boot_id" value={latest ? latest.boot_id.slice(0, 8) : "—"} hint="same = same kernel" />
-        <Tile label="events" value={events.length} hint="received on one conn" />
-        <Tile label="last pause" value={mig?.pauseMs != null ? `${mig.pauseMs} ms` : "—"} hint="VM frozen" />
-        <Tile label="moved" value={mig?.bytesTransferred ? `${(mig.bytesTransferred / 1e6).toFixed(0)} MB` : "—"} hint="snapshot + disk" />
+        <Tile
+          label="counter"
+          value={latest ? latest.counter : "—"}
+          hint="in-memory, +1/s"
+        />
+        <Tile
+          label="pid"
+          value={latest ? latest.pid : "—"}
+          hint="same = same process"
+        />
+        <Tile
+          label="boot_id"
+          value={latest ? latest.boot_id.slice(0, 8) : "—"}
+          hint="same = same kernel"
+        />
+        <Tile
+          label="events"
+          value={events.length}
+          hint="received on one conn"
+        />
+        <Tile
+          label="last pause"
+          value={mig?.pauseMs != null ? `${mig.pauseMs} ms` : "—"}
+          hint="VM frozen"
+        />
+        <Tile
+          label="moved"
+          value={
+            mig?.bytesTransferred
+              ? `${(mig.bytesTransferred / 1e6).toFixed(0)} MB`
+              : "—"
+          }
+          hint="snapshot + disk"
+        />
       </section>
 
       <section className="controls">
         {!sandbox ? (
-          <button onClick={provision} disabled={busy}>{busy ? "Provisioning…" : "Provision VM on worker-a"}</button>
+          <button onClick={provision} disabled={busy}>
+            {busy ? "Provisioning…" : "Provision VM on worker-a"}
+          </button>
         ) : (
-          <button onClick={migrate} disabled={busy}>{migrating ? `Migrating… (${mig!.phase})` : `Migrate to ${other(sandbox.region)}`}</button>
+          <button onClick={migrate} disabled={busy}>
+            {migrating
+              ? `Migrating… (${mig!.phase})`
+              : `Migrate to ${other(sandbox.region)}`}
+          </button>
         )}
-        {migrating && <progress value={mig!.bytesTransferred || undefined} max={mig!.bytesTotal || undefined} />}
+        {migrating && (
+          <progress
+            value={mig!.bytesTransferred || undefined}
+            max={mig!.bytesTotal || undefined}
+          />
+        )}
       </section>
 
       <section className="log card">
-        <div className="log-head">Event log <span className="loc">before / after migration</span></div>
+        <div className="log-head">
+          Event log <span className="loc">before / after migration</span>
+        </div>
         <div className="lines">
           {log.length === 0 && <div className="loc">waiting for events…</div>}
           {log.map((it, i) =>
             it.kind === "mark" ? (
-              <div key={i} className={`mark ${it.ok ? "ok" : "bad"}`}>⇄ {it.text}</div>
+              <div key={i} className={`mark ${it.ok ? "ok" : "bad"}`}>
+                ⇄ {it.text}
+              </div>
             ) : (
               <div key={i} className="line">
                 <span className={`tag ${it.region}`}>{it.region}</span>
@@ -154,7 +274,15 @@ export default function Dashboard({ apiBase, initial }: { apiBase: string; initi
   );
 }
 
-function Tile({ label, value, hint }: { label: string; value: ReactNode; hint: string }) {
+function Tile({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: ReactNode;
+  hint: string;
+}) {
   return (
     <div className="tile card">
       <span className="loc">{label}</span>
