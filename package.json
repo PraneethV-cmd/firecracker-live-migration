@@ -1,0 +1,19 @@
+{
+  "name": "fc-migrate",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Firecracker microVM live-migration controller (regional demo)",
+  "scripts": {
+    "control-plane": "tsx src/control-plane/server.ts",
+    "agent": "tsx src/worker-agent/agent.ts",
+    "demo": "tsx demo/demo.ts",
+    "test": "node --test --import tsx test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}
