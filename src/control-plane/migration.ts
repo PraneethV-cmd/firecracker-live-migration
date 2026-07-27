@@ -112,11 +112,12 @@ export async function runMigration(m: Migration, proxy: Proxy, fault?: string): 
     await jsonFetch(`${src}/vms/${m.sandboxId}`, { method: "DELETE" }).catch(() => {});
 
     set("done", { finishedAt: now(), pauseMs });
-  } catch (err: any) {
+  } catch (err) {
     const cancelled = ac.signal.aborted;
     await rollback(m, src, dst, pauseStart, proxy).catch(() => {});
     const phase: MigrationPhase = cancelled ? "cancelled" : pauseStart ? "rolled-back" : "failed";
-    set(phase, { error: cancelled ? "cancelled by user" : String(err?.message ?? err), finishedAt: now() });
+    const reason = err instanceof Error ? err.message : String(err);
+    set(phase, { error: cancelled ? "cancelled by user" : reason, finishedAt: now() });
   } finally {
     aborters.delete(m.id);
   }
