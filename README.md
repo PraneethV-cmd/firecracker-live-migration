@@ -1,158 +1,217 @@
-# fc-migrate — Firecracker microVM live migration (regional demo)
+# Ferry
 
-Move a **running** Firecracker microVM from one worker/node to another while a
-client stays connected. The server process inside the VM keeps its state — same
-`boot_id`, same `pid`, continuous `counter` — and the client sees only a short
-gap. We drive Firecracker directly (processes, kernel, rootfs, snapshots, TAPs,
-netns); no managed snapshot/sandbox API, no container, no restart.
+**Move a running virtual machine to another host without stopping it.**
 
-## The idea in one picture
+Ferry live-migrates [Firecracker](https://firecracker-microvm.github.io/) microVMs between worker hosts. The process inside the VM keeps running: same memory, same PID, same open state. A connected client sees a pause of under a second and never has to reconnect.
 
-```
-        CONTROL PLANE  (/v1 HTTP API + TypeScript SDK)   knows which node holds each VM
-                 │
-        ┌────────┴────────┐
-        ▼                 ▼
-   ┌─────────┐       ┌─────────┐        node = worker = region
-   │ worker-a│       │ worker-b│        each node runs MANY microVMs
-   │  agent  │       │  agent  │        (one FC process + netns each)
-   │ VM VM VM│       │ VM VM   │
-   └─────────┘       └─────────┘
-        ▲  client ──► PROXY (stable address) ──► current VM ; repointed on cutover
-```
+---
 
-Migration moves **one** VM; its neighbours keep running.
-
-## Migration state machine (the whole reliability story)
+## What happens during a migration
 
 ```
-precheck → pausing → snapshotting → copying-disk → transferring
-   │                                                    │
- (fail here:                                         restoring → health
-  source never                                          │
-  paused, safe)                                       cutover → resuming → fencing → done
-                                                          ▲                  ▲
-                          proxy repoints to B ────────────┘                  │
-                                        source killed ONLY after B healthy ──┘
-
-any failure after pause & before fencing → RESUME source + delete B  (rolled-back)
+ client ──► proxy (stable port) ──► VM on worker-a
+                                     │  1. pause + snapshot memory and disk
+                                     │  2. worker-b pulls the snapshot
+                                     ▼  3. worker-b restores and resumes it
+ client ──► proxy (same port)   ──► VM on worker-b
+                                     4. proxy switches over, worker-a is shut down
 ```
 
-Invariants: **source is paused only after precheck passes**, **source is fenced
-only after the destination is healthy** → never more than one live VM; a failed
-move loses nothing. Repeated `POST …/migrations` returns the same migration id.
+If anything fails before step 4, the original VM is resumed and nothing is lost. Postgres guarantees at most one migration per VM at a time.
 
-## Why it proves a real migration
+---
 
-The counter server emits `{boot_id, pid, counter, time}` once a second. Same
-kernel restored from a memory snapshot → same `boot_id`; same process → same
-`pid`; in-memory counter → continues (38 → 39), never resets. A reboot or
-restart would change all three. The demo asserts all three stay continuous.
+## Stack
 
-## Requirements
+| Layer      | Tech                               |
+| ---------- | ---------------------------------- |
+| Runtime    | Bun                                |
+| API        | Hono + oRPC (end-to-end types)     |
+| Auth       | Better-Auth                        |
+| Database   | PostgreSQL + Drizzle               |
+| Dashboard  | SvelteKit (Svelte 5) + Tailwind    |
+| Monorepo   | Turborepo                          |
+| Lint       | Oxlint + Oxfmt                     |
+| Deploy     | Docker Compose                     |
 
-Firecracker needs **Linux + `/dev/kvm`**. This project runs it locally on an
-**Apple Silicon M3+ Mac** via a Lima VM with nested virtualization (the only way
-to get real KVM on a Mac). Everything is **arm64**. No cloud, no cost.
+---
 
-- macOS 15+/26 on M3/M4 (nested virt), and `limactl` installed (`brew install lima`).
+## Quick start
 
-## Run it
+Firecracker needs Linux with `/dev/kvm`. On an Apple Silicon Mac (M3 or newer), Ferry runs inside a Lima VM.
+
+**1. Create the Linux VM** (on your Mac, needs `brew install lima`)
 
 ```bash
-# on the Mac:
-make lima-up            # create the KVM-capable Lima VM
-limactl shell fc        # enter it
-cd /project
-
-# inside the Lima VM:
-make setup              # verify /dev/kvm, fetch pinned FC + kernel + rootfs, bake guest
-make local-up           # control-plane + worker-a + worker-b  (needs sudo for netns)
-# in a second shell inside the VM:
-make demo               # boot on A, stream, migrate to B, print the report
-make test               # pure-logic tests (run anywhere)
+bun run vm:up
+limactl shell ferry
+cd /ferry
 ```
 
-Sample demo output:
+**2. Install and download Firecracker assets** (inside the VM)
+
+```bash
+bun install
+bun run setup
+```
+
+**3. Configure** by copying the values below into `.env` files:
+
+```bash
+# apps/server/.env
+BETTER_AUTH_SECRET=<32+ random chars>
+BETTER_AUTH_URL=http://localhost:3000
+CORS_ORIGIN=http://localhost:5173
+DATABASE_URL=postgresql://postgres:password@localhost:5432/ferry
+AGENT_TOKEN=<32+ random chars>
+ENABLE_FAULT_INJECTION=true
+
+# apps/agent/.env
+AGENT_TOKEN=<same token as above>
+
+# apps/web/.env
+PUBLIC_SERVER_URL=http://localhost:3000
+```
+
+Tip: `openssl rand -hex 24` makes a good secret.
+
+**4. Run it**
+
+```bash
+bun run db:start     # Postgres in Docker
+bun run agents:up    # two worker agents (needs sudo)
+bun run dev          # API on :3000, dashboard on :5173
+```
+
+Open http://localhost:5173, sign up, and click **Provision VM**, then **Migrate**.
+
+**5. Or run the scripted demo**
+
+```bash
+bun run demo
+```
+
+It ends with a report like this:
 
 ```
-================ MIGRATION REPORT ================
-events before / after : 5 / 5
 VM pause time         : 780 ms
-longest event gap     : 1240 ms
-bytes moved           : 2100.4 MB
-boot_id continuous    : YES (8b9f2c1a-…)
+boot_id continuous    : YES
 pid continuous        : YES (417)
-counter monotonic     : YES (5 … 10)
+counter progressed    : YES (5 … 14)
 
 RESULT: REAL MIGRATION - same process moved
-==================================================
 ```
 
-## Control API / SDK
+---
+
+## Project layout
 
 ```
-POST /v1/sandboxes                         create + boot a Firecracker VM
-PUT  /v1/sandboxes/:id/files               write a file into the guest
-POST /v1/sandboxes/:id/commands            run a command (background flag)
-POST /v1/sandboxes/:id/ports               expose a guest port via the proxy
-POST /v1/sandboxes/:id/migrations          start a migration (idempotent)
-GET  /v1/sandboxes/:id/migrations/:move    read migration progress
-GET  /v1/sandboxes/:id                     inspect VM + current region
+apps/
+  server/          control plane: HTTP, auth, oRPC handler, boot sequence
+  agent/           worker agent: drives Firecracker, netns, snapshots
+  web/             SvelteKit dashboard
+packages/
+  api/             oRPC routers, migration state machine, TCP proxy
+  agent-contract/  typed contract between server and agents
+  auth/            Better-Auth setup
+  db/              Drizzle schema + SQL migrations
+  config/          shared tsconfig
+e2e/               demo script + live reliability tests
+infra/
+  guest/           programs baked into the VM image
+  scripts/         asset download, rootfs build, agent start/stop
+  lima/            Lima VM definition
 ```
+
+---
+
+## Scripts
+
+| Command               | What it does                                 |
+| --------------------- | -------------------------------------------- |
+| `bun run dev`         | Start API + dashboard with hot reload        |
+| `bun run agents:up`   | Start worker-a and worker-b                  |
+| `bun run agents:down` | Stop agents, VMs, and clean up networking    |
+| `bun run demo`        | Scripted migration with a report             |
+| `bun run test`        | Unit + database tests (no KVM needed)        |
+| `bun run test:live`   | Failure tests against running agents         |
+| `bun run check`       | Lint + format check                          |
+| `bun run check-types` | Type-check every package                     |
+| `bun run db:generate` | Create a SQL migration after schema changes  |
+| `bun run docker:up`   | Run Postgres + server + dashboard in Docker  |
+
+---
+
+## Configuration
+
+**Server** (`apps/server/.env`)
+
+| Variable                 | Default                                   | Purpose                              |
+| ------------------------ | ----------------------------------------- | ------------------------------------ |
+| `DATABASE_URL`           | (required)                                | Postgres connection                  |
+| `BETTER_AUTH_SECRET`     | (required)                                | Session signing key                  |
+| `BETTER_AUTH_URL`        | (required)                                | Public URL of the server             |
+| `CORS_ORIGIN`            | (required)                                | Dashboard URL                        |
+| `AGENT_TOKEN`            | (required)                                | Shared secret for worker agents      |
+| `WORKERS`                | `worker-a=http://127.0.0.1:7001,worker-b=…` | Name and URL of each worker        |
+| `PROXY_PORT_BASE`        | `9100`                                    | First client-facing proxy port       |
+| `ENABLE_FAULT_INJECTION` | `false`                                   | Allows the "demo failure" button     |
+
+**Agent** (`apps/agent/.env`)
+
+| Variable            | Default     | Purpose                                         |
+| ------------------- | ----------- | ----------------------------------------------- |
+| `AGENT_TOKEN`       | (required)  | Must match the server                           |
+| `AGENT_NAME`        | `worker-a`  | Name used in `WORKERS`                          |
+| `AGENT_PORT`        | `7001`      | HTTP port                                       |
+| `AGENT_INDEX`       | `0`         | Keeps names and subnets apart on a shared host  |
+| `AGENT_PUBLIC_HOST` | `127.0.0.1` | Address the server uses to reach published VMs  |
+
+All env files are validated at startup by [varlock](https://varlock.dev) using each app's `.env.schema`.
+
+---
+
+## API
+
+The dashboard, the demo, and any client use the same typed oRPC router (`packages/api`). Every call needs a signed-in user. Clients without cookies can send `Authorization: Bearer <token>`.
+
+| Procedure              | Does                                           |
+| ---------------------- | ---------------------------------------------- |
+| `regions`              | Lists workers and whether they're online       |
+| `sandboxes.create`     | Boots a VM on a worker                         |
+| `sandboxes.exec`       | Runs a command in the VM                       |
+| `sandboxes.writeFile`  | Writes a file in the VM                        |
+| `sandboxes.expose`     | Puts a VM port behind a stable proxy port      |
+| `sandboxes.events`     | Live stream of the VM's output                 |
+| `sandboxes.pause` / `resume` / `reset` | VM lifecycle                   |
+| `migrations.start`     | Starts a migration (repeat calls return the same one) |
+| `migrations.watch`     | Live stream of migration progress              |
+| `migrations.cancel`    | Cancels and rolls back                         |
+| `migrations.list`      | History with per-phase timings                 |
+
+Interactive docs: http://localhost:3000/api-reference
 
 ```ts
-const sandbox = await client.sandboxes.create({ region: "worker-a", cpu: 2, memoryMb: 2048 });
-await sandbox.files.write("/opt/demo/server.py", serverSource);
-await sandbox.commands.run({ command: "python3 /opt/demo/server.py", background: true });
-const { proxyPort } = await sandbox.ports.expose({ guestPort: 8080 });
-const migration = await sandbox.migrate({ destination: "worker-b" });
-for await (const p of migration.watch()) console.log(p.phase, p.bytesTransferred);
+const sandbox = await api.sandboxes.create({ region: "worker-a", cpu: 2, memoryMb: 512 });
+const started = await api.migrations.start({ sandboxId: sandbox.id, destination: "worker-b" });
+for await (const m of await api.migrations.watch({ id: started.id })) console.log(m.phase);
 ```
 
-## Layout
+---
 
-```
-lima/firecracker.yaml     KVM-capable Lima VM (nested virt, arm64)
-scripts/                  fetch-assets, build-rootfs (bake guest agent), net cleanup
-guest/                    agent.py (control channel) + server.py (counter server)
-src/worker-agent/         firecracker.ts (drive FC socket) · net.ts (netns+tap+veth) · disk.ts · agent.ts
-src/control-plane/        server.ts (/v1) · migration.ts (state machine) · proxy.ts · state.ts · config.ts
-src/sdk/                  TypeScript SDK
-demo/demo.ts              automated demonstration + report
-test/logic.test.ts        pure-logic tests
-```
+## Testing
 
-## Key decisions
+- **`bun run test`** runs anywhere with Postgres (`bun run db:start`). It covers the migration state machine against a real database with fake agents: success, unreachable destination, rollback, and the one-active-migration rule.
+- **`bun run test:live`** runs on the KVM host with agents up. It covers A→B, B→A under load, a destination killed mid-transfer, and an offline destination. Run `bun run agents:up` again afterwards, because it kills worker-b.
 
-- **Netns per VM.** Every guest uses identical `172.16.0.2` → snapshot restore
-  needs zero guest netconfig. A per-VM veth exposes each at a unique host address
-  (`172.17.<slot>.2`), which the proxy dials. Many VMs coexist per node.
-- **Proxy owns continuity.** The client keeps one connection to the proxy; the
-  proxy reconnects its upstream to the restored VM after cutover. We don't
-  preserve a raw guest TCP connection (not required); we measure the gap.
-- **Guest agent over TCP** backs `files.write`/`commands.run` — simpler than
-  vsock for a demo, and it survives the snapshot like any guest process.
-- **Transfer = file copy** on the shared local fs, byte-counted. Same call site
-  becomes `scp`/`rsync` between two hosts (see below).
-- **In-memory state, no DB.** It's a demo controller.
+---
 
-## What's scaffolded vs. done
+## Running across real hosts
 
-Built and typechecked: full API + SDK, migration state machine with rollback/
-idempotency, netns/TAP/veth setup, real Firecracker socket calls, guest agent +
-counter server, automated demo + report, Lima config, asset fetch/rootfs bake,
-pure-logic tests. The remaining hour is running it end-to-end on the Lima VM and
-adding the live failure tests (dest-down, interrupted transfer, A→B→A) — marked
-throughout with `ponytail:` comments where a shortcut has a known ceiling.
+1. Run one agent per host with the same `AGENT_TOKEN`, Firecracker version, and kernel.
+2. Set `AGENT_PUBLIC_HOST` on each to an address the server can reach.
+3. List them in the server's `WORKERS`.
+4. Put the server's proxy ports behind a stable public address.
 
-## From two local workers to two regions
-
-Swap the local file copy in `disk.ts` for authenticated `scp`/`rsync` (or an
-object-store staging bucket) over the inter-region link; point the two worker
-URLs in `config.ts` at agents on different hosts; give the proxy a stable public
-address (anycast IP or a DNS record flipped at cutover) instead of a localhost
-port; pin an identical Firecracker binary + kernel + CPU template across regions
-(the compatibility precheck already enforces this); add TLS + auth on the agent
-API. The state machine, netns-per-VM model, and fencing/rollback are unchanged.
-```
+The snapshot travels agent-to-agent over HTTP, so nothing else changes.
