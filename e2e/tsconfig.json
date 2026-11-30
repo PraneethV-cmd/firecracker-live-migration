@@ -1,0 +1,6 @@
+{
+  "extends": "@ferry/config/tsconfig.base.json",
+  "references": [{ "path": "../packages/api" }],
+  "compilerOptions": { "noEmit": true },
+  "include": ["*.ts"]
+}
