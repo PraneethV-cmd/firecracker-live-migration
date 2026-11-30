@@ -1,0 +1,21 @@
+{
+  "name": "agent",
+  "type": "module",
+  "scripts": {
+    "start": "bun src/index.ts",
+    "check-types": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@ferry/agent-contract": "workspace:*",
+    "@orpc/server": "catalog:",
+    "hono": "catalog:",
+    "varlock": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@ferry/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}
