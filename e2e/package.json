@@ -1,0 +1,19 @@
+{
+  "name": "e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "bun demo.ts",
+    "test:live": "bun test ./live.test.ts --timeout 300000",
+    "check-types": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ferry/api": "workspace:*",
+    "@orpc/client": "catalog:"
+  },
+  "devDependencies": {
+    "@ferry/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}
