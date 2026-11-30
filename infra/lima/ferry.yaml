@@ -1,0 +1,34 @@
+vmType: "vz"
+nestedVirtualization: true
+arch: "aarch64"
+
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+
+cpus: 4
+memory: "6GiB"
+disk: "20GiB"
+
+mounts:
+  - location: "{{.Dir}}/../.."
+    mountPoint: "/ferry"
+    writable: true
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      apt-get update
+      apt-get install -y iproute2 iptables psmisc curl unzip e2fsprogs python3 socat docker.io
+      test -e /dev/kvm || { echo "NO /dev/kvm: nested virtualization unavailable"; exit 1; }
+  - mode: user
+    script: |
+      #!/bin/bash
+      set -eux
+      command -v bun || curl -fsSL https://bun.sh/install | bash
+
+message: |
+  Ferry VM is up:
+    limactl shell ferry
+    cd /ferry && bun install && bun run setup

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Guest agent: a tiny control channel the worker reaches over the VM network.
-
-Backs the control-plane's files.write and commands.run. Newline-delimited JSON
-in, one JSON reply out. This lives in guest memory, so it survives a snapshot/
-restore just like the counter server does.
-"""
 import base64, json, os, socket, subprocess, threading
 
 HOST, PORT = "0.0.0.0", 9000
@@ -33,7 +27,7 @@ def handle(conn):
                              "stdout": r.stdout, "stderr": r.stderr}
             else:
                 reply = {"ok": False, "error": f"unknown op {op}"}
-        except Exception as e:  # ponytail: coarse catch — a demo agent, not an RPC framework
+        except Exception as e:
             reply = {"ok": False, "error": str(e)}
         f.write((json.dumps(reply) + "\n").encode())
         f.flush()
