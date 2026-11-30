@@ -1,8 +1,31 @@
-DEPLOY.md
-NOTES.md
-node_modules/
+# Dependencies
+node_modules
+
+# Build outputs
+dist
+build
+.svelte-kit
+*.tsbuildinfo
+
+# Generated env types (varlock codegen, runs on install)
+**/env.generated.ts
+
+# Environment
+.env
+.env*.local
+
+# Runtime state (Firecracker assets, per-VM dirs, logs)
 assets/
 run/
-dist/
 *.log
-.next/
+
+# Tooling
+.turbo
+.DS_Store
+.idea
+.vscode/*
+!.vscode/extensions.json
+coverage
+
+# Python
+__pycache__

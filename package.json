@@ -1,0 +1,62 @@
+{
+  "name": "ferry",
+  "private": true,
+  "workspaces": {
+    "packages": [
+      "apps/*",
+      "packages/*",
+      "e2e"
+    ],
+    "catalog": {
+      "zod": "^4.6.7",
+      "typescript": "^6.0.3",
+      "@types/bun": "^1.4.4",
+      "varlock": "1.25.0",
+      "@orpc/server": "^1.16.2",
+      "@orpc/client": "^1.16.2",
+      "@orpc/contract": "^1.16.2",
+      "@orpc/openapi": "^1.16.2",
+      "@orpc/zod": "^1.16.2",
+      "better-auth": "1.7.22",
+      "drizzle-orm": "1.0.0-rc.5",
+      "hono": "^4.13.18"
+    }
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "turbo run dev",
+    "dev:web": "turbo run dev -F web --",
+    "dev:server": "turbo run dev -F server --",
+    "build": "turbo run build",
+    "check-types": "turbo run check-types",
+    "test": "turbo run test",
+    "lint": "oxlint",
+    "format": "oxfmt --write",
+    "check": "oxlint && oxfmt --check",
+    "vm:up": "limactl start --name=ferry infra/lima/ferry.yaml",
+    "setup": "bash infra/scripts/fetch-assets.sh && bash infra/scripts/build-rootfs.sh",
+    "agents:up": "sudo env \"PATH=$PATH\" bash infra/scripts/agents-up.sh",
+    "agents:down": "sudo bash infra/scripts/agents-down.sh",
+    "demo": "bun run --cwd e2e demo",
+    "test:live": "bun run --cwd e2e test:live",
+    "db:start": "docker compose up -d postgres",
+    "db:stop": "docker compose stop postgres",
+    "db:generate": "turbo run db:generate -F @ferry/db --",
+    "db:migrate": "turbo run db:migrate -F @ferry/db --",
+    "db:studio": "turbo run db:studio -F @ferry/db --",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f",
+    "postinstall": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/ && varlock codegen --path ./apps/agent/"
+  },
+  "devDependencies": {
+    "@ferry/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "oxfmt": "^0.78.0",
+    "oxlint": "^1.93.0",
+    "turbo": "^2.11.11",
+    "typescript": "catalog:",
+    "varlock": "catalog:"
+  },
+  "packageManager": "bun@1.4.0"
+}

@@ -1,0 +1,3 @@
+{
+  "extends": "@ferry/config/tsconfig.base.json"
+}
