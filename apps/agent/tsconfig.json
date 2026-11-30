@@ -1,0 +1,6 @@
+{
+  "extends": "@ferry/config/tsconfig.base.json",
+  "references": [{ "path": "../../packages/agent-contract" }],
+  "compilerOptions": { "noEmit": true },
+  "include": ["src"]
+}
